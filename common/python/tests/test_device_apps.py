@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 import unittest
@@ -16,12 +15,10 @@ if str(COMMON_PY) not in sys.path:
 
 
 def _load_windows_app_inventory():
-    path = WINDOWS_PY / "app_inventory.py"
-    spec = importlib.util.spec_from_file_location("win_app_inventory", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    if str(WINDOWS_PY) not in sys.path:
+        sys.path.insert(0, str(WINDOWS_PY))
+    import app_inventory  # type: ignore[import-not-found]
+    return app_inventory
 
 
 win_app_inventory = _load_windows_app_inventory()
@@ -30,6 +27,7 @@ win_app_inventory = _load_windows_app_inventory()
 class WindowsAppInventoryTests(unittest.TestCase):
     def setUp(self) -> None:
         win_app_inventory.clear_cache()
+        self.addCleanup(win_app_inventory.clear_cache)
 
     def test_start_apps_parses_bom_json_and_filters_help_files(self) -> None:
         stdout = "\ufeff" + json.dumps([
@@ -392,5 +390,233 @@ class RoutingAndLoopTests(unittest.TestCase):
         mock_fn.assert_called_once_with(query="code", running_only=True)
 
 
+def _local_temp_dir():
+    import tempfile
+
+    return tempfile.TemporaryDirectory(prefix="_tmp_blinky_apps_", dir=str(Path(__file__).resolve().parent))
+
+
+class TestCustomAppDiscoveryAndLauncher(unittest.TestCase):
+    def setUp(self) -> None:
+        win_app_inventory.clear_cache()
+
+    def test_register_custom_app_persists_portable_exe_and_prunes_missing(self) -> None:
+        import os
+
+        with _local_temp_dir() as tmpdir:
+            tmp = Path(tmpdir)
+            store_path = tmp / "custom_apps.json"
+            rufus_exe = tmp / "rufus-4.6.exe"
+            rufus_exe.write_bytes(b"MZ")
+
+            with patch.dict(os.environ, {"BLINKY_CUSTOM_APPS_PATH": str(store_path)}):
+                entry = win_app_inventory.register_custom_app(
+                    str(rufus_exe),
+                    window_title="Rufus 4.6.2208",
+                    source="discovered_running",
+                )
+                self.assertIsNotNone(entry)
+                assert entry is not None
+                self.assertEqual(entry["exec"], str(rufus_exe))
+                self.assertIn("rufus", [a.lower() for a in entry["aliases"]])
+
+                loaded = win_app_inventory.load_custom_apps(validate_exists=True)
+                self.assertEqual(len(loaded), 1)
+                self.assertEqual(loaded[0]["exec"], str(rufus_exe))
+
+                # Updating same path should deduplicate and increment launch_count
+                win_app_inventory.record_app_launch(str(rufus_exe))
+                loaded_after = win_app_inventory.load_custom_apps(validate_exists=True)
+                self.assertEqual(len(loaded_after), 1)
+                self.assertEqual(loaded_after[0]["launch_count"], 1)
+
+                # Removing the portable binary should prune it on next validated load
+                rufus_exe.unlink()
+                self.assertEqual(win_app_inventory.load_custom_apps(validate_exists=True), [])
+
+    def test_register_running_process_captures_custom_exe_and_skips_system_or_startapps(self) -> None:
+        import os
+
+        with _local_temp_dir() as tmpdir:
+            tmp = Path(tmpdir)
+            store_path = tmp / "custom_apps.json"
+            rufus_exe = tmp / "rufus.exe"
+            rufus_exe.write_bytes(b"MZ")
+            known_exe = tmp / "KnownTool.exe"
+            known_exe.write_bytes(b"MZ")
+
+            with (
+                patch.dict(os.environ, {"BLINKY_CUSTOM_APPS_PATH": str(store_path)}),
+                patch.object(win_app_inventory.os, "name", "nt"),
+                patch.object(win_app_inventory, "_start_apps", return_value=[]),
+                patch.object(
+                    win_app_inventory,
+                    "_registry_app_paths",
+                    return_value=[
+                        {
+                            "name": "KnownTool",
+                            "app_id": str(known_exe),
+                            "desktop_id": "knowntool.exe",
+                            "exec": str(known_exe),
+                            "startup_wm_class": "knowntool.exe",
+                            "source": "registry",
+                            "running": False,
+                        }
+                    ],
+                ),
+                patch.object(win_app_inventory, "_start_menu_shortcuts", return_value=[]),
+                patch.object(win_app_inventory, "_running_window_apps", return_value=[]),
+            ):
+                # Populate StartApps/Registry cache first
+                win_app_inventory.list_installed_apps(include_running=False, refresh=True)
+
+                # System host binary and Temp installer paths should be ignored
+                with patch.object(win_app_inventory, "_process_executable_path", return_value=r"C:\Windows\System32\cmd.exe"):
+                    self.assertIsNone(win_app_inventory.register_running_process(101, window_title="Command Prompt"))
+                with patch.object(win_app_inventory, "_process_executable_path", return_value=r"C:\Users\test\AppData\Local\Temp\unpacked.exe"):
+                    self.assertIsNone(win_app_inventory.register_running_process(104, window_title="Temp Installer"))
+
+                # Already-known Registry app should not be duplicated in custom_apps.json
+                with patch.object(win_app_inventory, "_process_executable_path", return_value=str(known_exe)):
+                    self.assertIsNone(win_app_inventory.register_running_process(102, window_title="KnownTool"))
+
+                # Portable rufus.exe should be registered automatically and surface in catalog
+                with patch.object(win_app_inventory, "_process_executable_path", return_value=str(rufus_exe)):
+                    reg = win_app_inventory.register_running_process(103, window_title="Rufus 4.6")
+                    self.assertIsNotNone(reg)
+
+                apps = win_app_inventory.list_installed_apps(include_running=False, refresh=True)
+                names = [a["name"].lower() for a in apps]
+                self.assertIn("rufus", names)
+                self.assertIn("knowntool", names)
+
+    def test_find_app_in_inventory_partial_and_refresh_on_miss(self) -> None:
+        import os
+
+        with _local_temp_dir() as tmpdir:
+            tmp = Path(tmpdir)
+            store_path = tmp / "custom_apps.json"
+            premiere_exe = tmp / "Adobe Premiere Pro.exe"
+            premiere_exe.write_bytes(b"MZ")
+            new_exe = tmp / "Ventoy2Disk.exe"
+            new_exe.write_bytes(b"MZ")
+
+            initial_catalog = [
+                {
+                    "name": "Adobe Premiere Pro 2025",
+                    "app_id": str(premiere_exe),
+                    "desktop_id": "adobe premiere pro.exe",
+                    "exec": str(premiere_exe),
+                    "startup_wm_class": "adobe premiere pro.exe",
+                    "source": "registry",
+                    "running": False,
+                },
+                {
+                    "name": "Visual Studio Code",
+                    "app_id": "Microsoft.VisualStudioCode",
+                    "desktop_id": "Microsoft.VisualStudioCode",
+                    "exec": "",
+                    "startup_wm_class": "code.exe",
+                    "source": "start_apps",
+                    "running": False,
+                },
+            ]
+            refreshed_catalog = initial_catalog + [
+                {
+                    "name": "Ventoy2Disk",
+                    "app_id": str(new_exe),
+                    "desktop_id": "ventoy2disk.exe",
+                    "exec": str(new_exe),
+                    "startup_wm_class": "ventoy2disk.exe",
+                    "source": "discovered_running",
+                    "running": False,
+                }
+            ]
+
+            def fake_list(*, include_running=True, refresh=False):
+                del include_running
+                return refreshed_catalog if refresh else initial_catalog
+
+            with (
+                patch.dict(os.environ, {"BLINKY_CUSTOM_APPS_PATH": str(store_path)}),
+                patch.object(win_app_inventory, "list_installed_apps", side_effect=fake_list),
+            ):
+                m_code = win_app_inventory.find_app_in_inventory("code", refresh_on_miss=False)
+                self.assertIsNotNone(m_code)
+                self.assertEqual(m_code["name"], "Visual Studio Code")
+
+                m_premier = win_app_inventory.find_app_in_inventory("premier", refresh_on_miss=False)
+                self.assertIsNotNone(m_premier)
+                self.assertEqual(m_premier["name"], "Adobe Premiere Pro 2025")
+
+                # Newly installed/added app missed in stale cache is found on refresh
+                m_new = win_app_inventory.find_app_in_inventory("ventoy", refresh_on_miss=True)
+                self.assertIsNotNone(m_new)
+                self.assertEqual(m_new["name"], "Ventoy2Disk")
+
+    def test_fast_launcher_uses_inventory_before_windows_search_fallback(self) -> None:
+        import os
+
+        if str(WINDOWS_PY) not in sys.path:
+            sys.path.insert(0, str(WINDOWS_PY))
+        import fast_app_launcher
+        import tools_win
+        from computer_use.tools import ToolResult
+
+        with _local_temp_dir() as tmpdir:
+            tmp = Path(tmpdir)
+            store_path = tmp / "custom_apps.json"
+            rufus_exe = tmp / "rufus-4.6.exe"
+            rufus_exe.write_bytes(b"MZ")
+
+            with (
+                patch.dict(os.environ, {"BLINKY_CUSTOM_APPS_PATH": str(store_path)}),
+                patch.object(win_app_inventory.os, "name", "nt"),
+                patch.object(win_app_inventory, "_start_apps", return_value=[]),
+                patch.object(win_app_inventory, "_registry_app_paths", return_value=[]),
+                patch.object(win_app_inventory, "_start_menu_shortcuts", return_value=[]),
+                patch.object(win_app_inventory, "_running_window_apps", return_value=[]),
+            ):
+                win_app_inventory.register_custom_app(str(rufus_exe), source="discovered_running")
+
+                with (
+                    patch.object(fast_app_launcher._CACHE, "wait_ready", return_value=True),
+                    patch.object(fast_app_launcher._CACHE, "find_start_app", return_value=None),
+                    patch.object(fast_app_launcher.subprocess, "Popen") as popen_mock,
+                    patch.object(tools_win.os, "name", "nt"),
+                    patch("computer_use.tools.open_app_via_windows_search") as search_mock,
+                ):
+                    res = tools_win.open_app_tool_impl("rufus")
+                    self.assertTrue(res.success)
+                    self.assertEqual(res.details.get("method"), "app_inventory_exec")
+                    self.assertEqual(res.details.get("path"), str(rufus_exe))
+                    popen_mock.assert_called_once()
+                    search_mock.assert_not_called()
+
+                    # Missing app falls back to Windows Search only as last option
+                    search_mock.return_value = ToolResult(True, "open_app", "Opened via Windows Search", {"method": "windows_search_enter"})
+                    res_missing = tools_win.open_app_tool_impl("totallyunknownappxyz")
+                    self.assertTrue(res_missing.success)
+                    search_mock.assert_called_once_with("totallyunknownappxyz")
+
+    def test_dedicated_routes_and_agent_support_exe_paths_and_long_inventory_apps(self) -> None:
+        from computer_use import agent, dedicated_routes
+        from computer_use.tools import ToolResult
+
+        route_exe = dedicated_routes.resolve_dedicated_request(r'open "C:\Tools\rufus-4.6.exe"')
+        self.assertEqual(route_exe, {"kind": "legacy", "query": r'open "C:\Tools\rufus-4.6.exe"'})
+
+        with patch("computer_use.agent.open_app_tool", return_value=ToolResult(True, "open_app", "Opened rufus", {})) as open_mock:
+            res = agent.try_run_agent_action(r'open "C:\Tools\rufus-4.6.exe"')
+            self.assertIsNotNone(res)
+            self.assertTrue(res.success)
+            open_mock.assert_called_once_with(r"C:\Tools\rufus-4.6.exe")
+
+        with patch("computer_use.agent._is_inventory_app", return_value=True):
+            route_long = dedicated_routes.resolve_dedicated_request("open Adobe Premiere Pro 2025")
+            self.assertEqual(route_long, {"kind": "legacy", "query": "open Adobe Premiere Pro 2025"})
+
+
 if __name__ == "__main__":
     unittest.main()
+

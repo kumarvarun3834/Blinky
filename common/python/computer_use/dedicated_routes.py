@@ -5,6 +5,7 @@ must never be interpreted as commands to physical hardware.
 """
 from __future__ import annotations
 import re
+from typing import Optional
 from urllib.parse import quote_plus
 
 
@@ -25,7 +26,7 @@ def visible_guidance_request(question: str) -> bool:
     return not re.search(r"\b(?:and|then)\s+(?:click|type|fill|send|open|press|launch|delete)\b", question, re.I)
 
 
-def resolve_dedicated_request(question: str) -> dict | None:
+def resolve_dedicated_request(question: str) -> Optional[dict]:
     q = question.strip().rstrip("?.!,;:\\")
     if re.search(r"\bagent[- ](?:desktop|browser)\b", q, re.I):
         return None
@@ -71,6 +72,9 @@ def resolve_dedicated_request(question: str) -> dict | None:
     app_scoped_search = re.search(r"\b(?:in|on|within)\s+(?:the\s+)?(?:vscode|vs\s+code|visual\s+studio\s+code|spotify|vlc|notepad|file\s+explorer|microsoft\s+store|settings)\b", q, re.I)
     if re.match(r"^(?:search|google|look\s+up)\s+", q, re.I) and not app_scoped_search and not re.search(r"https?://|\b(?:click|fill|upload|youtube|you\s+tube)\b", q, re.I):
         return {"kind": "web_search", "query": re.sub(r"^(?:search|google|look\s+up)\s+(?:for\s+)?", "", q, flags=re.I)}
+
+    if agent.OPEN_EXE_PATH_RE.match(q):
+        return {"kind": "legacy", "query": q}
 
     simple_open = agent.OPEN_APP_RE.match(q)
     if simple_open:
