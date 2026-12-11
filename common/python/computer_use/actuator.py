@@ -22,7 +22,9 @@ captures and OCR boxes. Clicks go through cua-driver's `scope="desktop"` path.
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 import platform
+import sys
 from typing import Any
 
 from utils.logging import get_logger
@@ -148,18 +150,75 @@ def list_windows() -> list[dict[str, Any]]:
     return []
 
 
-def list_apps() -> list[dict[str, Any]]:
+def _ensure_platform_python_path(platform_dir: str) -> None:
+    root = Path(__file__).resolve().parents[3]
+    candidate = str(root / platform_dir / "python")
+    if Path(candidate).is_dir() and candidate not in sys.path:
+        sys.path.insert(0, candidate)
+
+
+def _windows_list_apps(*, include_running: bool = True, refresh: bool = False) -> list[dict[str, Any]]:
+    _ensure_platform_python_path("windows")
+    try:
+        from app_inventory import list_installed_apps  # type: ignore[import-not-found]
+
+        return list_installed_apps(include_running=include_running, refresh=refresh)
+    except Exception as exc:
+        LOGGER.warning("Windows app discovery failed: %s", exc)
+        return []
+
+
+def _macos_list_apps() -> list[dict[str, Any]]:
+    apps: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for base in (Path("/Applications"), Path("/System/Applications"), Path.home() / "Applications"):
+        if not base.is_dir():
+            continue
+        try:
+            for entry in sorted(base.iterdir()):
+                if entry.suffix.lower() != ".app":
+                    continue
+                name = entry.stem
+                key = name.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                apps.append(
+                    {
+                        "name": name,
+                        "app_id": str(entry),
+                        "desktop_id": name.lower(),
+                        "exec": str(entry),
+                        "startup_wm_class": name.lower(),
+                        "source": "native",
+                        "running": False,
+                    }
+                )
+        except OSError:
+            continue
+    return sorted(apps, key=lambda item: item["name"].lower())
+
+
+def list_apps(*, include_running: bool = True, refresh: bool = False) -> list[dict[str, Any]]:
     backend = _cua_backend()
     if backend is not None:
         try:
-            return backend.list_apps()
+            apps = backend.list_apps()
+            if apps:
+                return apps
         except Exception as exc:
             LOGGER.warning("cua list_apps failed: %s", exc)
-            return []
 
     linux = _linux_module()
     if linux is not None:
         return linux.list_apps()
+
+    if IS_WINDOWS:
+        return _windows_list_apps(include_running=include_running, refresh=refresh)
+
+    if platform.system() == "Darwin":
+        return _macos_list_apps()
+
     return []
 
 

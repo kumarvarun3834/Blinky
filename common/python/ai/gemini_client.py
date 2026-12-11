@@ -159,19 +159,21 @@ def ask_gemini_vision(
     prompt: str,
     image_input: str | Path | bytes | Image.Image,
     system_instruction: str | None = None,
+    allow_groq_fallback: bool = True,
 ) -> dict[str, Any]:
     """
     Analyzes an image with the best available vision model.
     Priority order:
-      1. Groq Vision (fast, reliable, works without Google API access)
-      2. Gemini Vision (fallback if Groq is unavailable or fails)
+      1. Groq Vision (fast, reliable, works without Google API access) when allow_groq_fallback=True
+      2. Gemini Vision
     """
     img_bytes, mime_type = _load_image(image_input)
 
     # 1. Try Groq Vision first (fast, reliable, no Google API needed)
-    result = _try_groq_vision(prompt, img_bytes)
-    if result:
-        return result
+    if allow_groq_fallback:
+        result = _try_groq_vision(prompt, img_bytes)
+        if result:
+            return result
 
     # 2. Try Gemini Vision
     result = _try_gemini_vision(prompt, img_bytes, mime_type)

@@ -19,6 +19,7 @@ from .tools import (
     play_spotify_track_tool,
     play_youtube_video_tool,
     seek_spotify_tool,
+    list_apps_tool,
     list_windows_tool,
     get_app_state_tool,
 )
@@ -113,8 +114,24 @@ PREV_TRACK_RE = re.compile(
 )
 
 
+LIST_APPS_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?"
+    r"(?:"
+    r"(?:list|show(?:\s+me)?|enumerate|get|read|fetch|scan|check)\s+"
+    r"(?:all\s+)?(?:the\s+)?(?:currently\s+)?(?:(?P<running1>running|open|active)\s+|installed\s+)?(?:desktop\s+)?(?:apps|applications|programs)"
+    r"(?:\s+(?:currently|installed|available|present))*(?:\s+on\s+(?:this\s+|the\s+|my\s+)?(?:device|pc|computer|desktop|machine|system|windows|linux|mac|macos))?(?:\s+(?:installed|currently))*"
+    r"|"
+    r"what(?:\s+are|\s+all)?\s+(?:the\s+)?(?:currently\s+)?(?:(?P<running2>running|open|active)\s+|installed\s+)?(?:desktop\s+)?(?:apps|applications|programs)"
+    r"(?:\s+are)?(?:\s+(?:currently|(?P<running3>running|open|active)|installed|available|present))*"
+    r"(?:\s+on\s+(?:this\s+|the\s+|my\s+)?(?:device|pc|computer|desktop|machine|system|windows|linux|mac|macos))?(?:\s+(?:installed|currently))*"
+    r")\s*$",
+    re.IGNORECASE,
+)
+
 LIST_WINDOWS_RE = re.compile(
-    r"^\s*(?:list|show|enumerate|what)\s+(?:windows|apps|applications|desktop apps|open windows)\s*$",
+    r"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?"
+    r"(?:list|show(?:\s+me)?|enumerate|get|read|what(?:\s+are|'s|\s+is)?)\s+(?:all\s+)?(?:the\s+)?(?:currently\s+)?(?:open\s+)?windows"
+    r"(?:\s+(?:are|currently|open))*(?:\s+on\s+(?:this\s+|the\s+|my\s+)?(?:device|pc|computer|desktop|windows|linux|system))?(?:\s+(?:open|currently))*\s*$",
     re.IGNORECASE,
 )
 
@@ -386,6 +403,14 @@ def try_run_agent_action(question: str, observation: dict[str, Any] | None = Non
     return None
 
 def _try_desktop_action(question: str) -> ToolResult | None:
+    # List installed/running apps on device
+    apps_match = LIST_APPS_RE.match(question)
+    if apps_match:
+        running_only = bool(
+            apps_match.group("running1") or apps_match.group("running2") or apps_match.group("running3")
+        )
+        return _get_tool("list_apps_tool")(running_only=running_only)
+
     # List windows
     if LIST_WINDOWS_RE.match(question):
         return _get_tool("list_windows_tool")()

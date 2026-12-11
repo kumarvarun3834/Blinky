@@ -162,9 +162,28 @@ export interface BlinkySettings {
   assemblyai_api_key?: string;
   groq_api_key: string;
   deepseek_api_key: string;
+  gemini_api_key?: string;
+  openrouter_api_key?: string;
+  nanogpt_api_key?: string;
+  ollama_model?: string;
+  provider_order?: string;
   custom_url: string;
   custom_model: string;
   custom_api_key: string;
+}
+
+export interface OAuthResult {
+  ok: boolean;
+  provider: string;
+  key_preview: string;
+  message: string;
+  error?: string | null;
+}
+
+export interface OllamaDetectionResult {
+  available: boolean;
+  base_url: string;
+  models: string[];
 }
 
 export async function getSettings(): Promise<BlinkySettings> {
@@ -181,7 +200,12 @@ export async function saveSettings(
   customModel: string = '',
   customApiKey: string = '',
   assemblyaiApiKey: string = '',
-  voiceProvider: string = 'assemblyai'
+  voiceProvider: string = 'assemblyai',
+  geminiApiKey?: string,
+  openrouterApiKey?: string,
+  nanogptApiKey?: string,
+  ollamaModel?: string,
+  providerOrder?: string,
 ): Promise<void> {
   return invoke('save_settings', {
     provider,
@@ -191,10 +215,35 @@ export async function saveSettings(
     voiceProvider,
     groqApiKey,
     deepseekApiKey,
+    geminiApiKey: geminiApiKey ?? null,
+    openrouterApiKey: openrouterApiKey ?? null,
+    nanogptApiKey: nanogptApiKey ?? null,
+    ollamaModel: ollamaModel ?? null,
+    providerOrder: providerOrder ?? null,
     customUrl,
     customModel,
     customApiKey
   });
+}
+
+export async function startOAuthPkce(provider: 'openrouter' | 'nanogpt'): Promise<OAuthResult> {
+  return invoke<OAuthResult>('start_oauth_pkce', { provider });
+}
+
+export async function signOutOAuth(provider: 'openrouter' | 'nanogpt'): Promise<void> {
+  return invoke('sign_out_oauth', { provider });
+}
+
+export async function detectLocalOllama(): Promise<OllamaDetectionResult> {
+  return invoke<OllamaDetectionResult>('detect_local_ollama');
+}
+
+export async function openApiKeyGuide(section?: string): Promise<void> {
+  if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
+    return invoke('open_api_key_guide', { section: section ?? null });
+  }
+  const hash = section ? `#${section.replace(/^#/, '')}` : '';
+  window.open(`/api-key-guide.html${hash}`, '_blank', 'noopener,noreferrer');
 }
 
 export async function confirmRecipeSave(recipeId: string, save: boolean): Promise<void> {

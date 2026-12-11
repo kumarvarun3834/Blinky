@@ -49,6 +49,20 @@ export const DEFAULT_MIMO_CATALOG: DynamicModelItem[] = [
   { id: 'mimo-v1', name: 'Mimo v1', badge: 'Active', desc: 'Fast agent action model' },
 ];
 
+export const DEFAULT_OPENROUTER_CATALOG: DynamicModelItem[] = [
+  { id: 'google/gemini-2.0-flash-exp:free', name: 'Gemini 2.0 Flash (Free)', badge: 'Free • Vision', desc: 'Free multimodal vision & reasoning on OpenRouter' },
+  { id: 'qwen/qwen2.5-vl-72b-instruct:free', name: 'Qwen 2.5 VL 72B (Free)', badge: 'Free • Vision', desc: 'Free vision-language model for UI actions' },
+  { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B (Free)', badge: 'Free • Chat', desc: 'Fast free open-weight instruction model' },
+  { id: 'deepseek/deepseek-chat-v3-0324:free', name: 'DeepSeek V3 (Free)', badge: 'Free • Reasoning', desc: 'Free DeepSeek V3 endpoint via OpenRouter' },
+  { id: 'openai/gpt-4o-mini', name: 'GPT-4o Mini', badge: 'Paid • Fast', desc: 'Compact multimodal model via OpenRouter' },
+];
+
+export const DEFAULT_NANOGPT_CATALOG: DynamicModelItem[] = [
+  { id: 'gpt-4o-mini', name: 'GPT-4o Mini', badge: 'Fast Vision', desc: 'Fast multimodal model on NanoGPT' },
+  { id: 'deepseek-chat', name: 'DeepSeek V3', badge: 'Reasoning', desc: 'DeepSeek chat model via NanoGPT' },
+  { id: 'claude-3-5-sonnet-20241022', name: 'Claude 3.5 Sonnet', badge: 'Pro', desc: 'High-accuracy agent model via NanoGPT' },
+];
+
 export async function fetchDynamicModels(
   provider: string,
   apiKey?: string,
@@ -204,6 +218,65 @@ export async function fetchDynamicModels(
   // 5. Mimo
   if (prov === 'mimo') {
     return { models: DEFAULT_MIMO_CATALOG, isLive: false };
+  }
+
+  // 5b. OpenRouter
+  if (prov === 'openrouter') {
+    try {
+      const headers: Record<string, string> = {};
+      if (apiKey?.trim()) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+      const res = await fetch('https://openrouter.ai/api/v1/models', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        const rawList = Array.isArray(data.data) ? data.data : [];
+        const models: DynamicModelItem[] = rawList
+          .filter((m: any) => m.id)
+          .map((m: any) => {
+            const id = String(m.id);
+            const isFree = id.endsWith(':free') || (m.pricing?.prompt === '0' && m.pricing?.completion === '0');
+            return {
+              id,
+              name: m.name || id,
+              desc: m.description ? String(m.description).slice(0, 85) : 'OpenRouter model',
+              badge: isFree ? 'Free' : 'OpenRouter',
+            };
+          });
+        models.sort((a, b) => {
+          const aScore = a.badge === 'Free' ? 10 : 1;
+          const bScore = b.badge === 'Free' ? 10 : 1;
+          return bScore - aScore;
+        });
+        if (models.length > 0) return { models, isLive: true };
+      }
+    } catch {
+      // Fallback
+    }
+    return { models: DEFAULT_OPENROUTER_CATALOG, isLive: false };
+  }
+
+  // 5c. NanoGPT
+  if (prov === 'nanogpt') {
+    try {
+      const headers: Record<string, string> = {};
+      if (apiKey?.trim()) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+      const res = await fetch('https://nano-gpt.com/api/v1/models', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        const rawList = Array.isArray(data.data) ? data.data : [];
+        const models: DynamicModelItem[] = rawList
+          .filter((m: any) => m.id)
+          .map((m: any) => ({
+            id: String(m.id),
+            name: m.name || String(m.id),
+            desc: 'NanoGPT model',
+            badge: 'NanoGPT',
+          }));
+        if (models.length > 0) return { models, isLive: true };
+      }
+    } catch {
+      // Fallback
+    }
+    return { models: DEFAULT_NANOGPT_CATALOG, isLive: false };
   }
 
   // 6. Custom OpenAI compatible
