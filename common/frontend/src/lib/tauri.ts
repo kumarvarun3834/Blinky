@@ -166,6 +166,7 @@ export interface BlinkySettings {
   openrouter_api_key?: string;
   nanogpt_api_key?: string;
   ollama_model?: string;
+  ollama_secondary_model?: string;
   provider_order?: string;
   custom_url: string;
   custom_model: string;
@@ -184,6 +185,7 @@ export interface OllamaDetectionResult {
   available: boolean;
   base_url: string;
   models: string[];
+  system_ram_gb?: number;
 }
 
 export async function getSettings(): Promise<BlinkySettings> {
@@ -206,6 +208,7 @@ export async function saveSettings(
   nanogptApiKey?: string,
   ollamaModel?: string,
   providerOrder?: string,
+  ollamaSecondaryModel?: string,
 ): Promise<void> {
   return invoke('save_settings', {
     provider,
@@ -219,6 +222,7 @@ export async function saveSettings(
     openrouterApiKey: openrouterApiKey ?? null,
     nanogptApiKey: nanogptApiKey ?? null,
     ollamaModel: ollamaModel ?? null,
+    ollamaSecondaryModel: ollamaSecondaryModel ?? null,
     providerOrder: providerOrder ?? null,
     customUrl,
     customModel,
@@ -236,6 +240,10 @@ export async function signOutOAuth(provider: 'openrouter' | 'nanogpt'): Promise<
 
 export async function detectLocalOllama(): Promise<OllamaDetectionResult> {
   return invoke<OllamaDetectionResult>('detect_local_ollama');
+}
+
+export async function pullOllamaModel(model: string): Promise<string> {
+  return invoke<string>('pull_ollama_model', { model });
 }
 
 export async function openApiKeyGuide(section?: string): Promise<void> {

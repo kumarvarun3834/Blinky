@@ -493,6 +493,7 @@ struct BlinkySettings {
     openrouter_api_key: String,
     nanogpt_api_key: String,
     ollama_model: String,
+    ollama_secondary_model: String,
     provider_order: String,
     custom_url: String,
     custom_model: String,
@@ -515,6 +516,7 @@ async fn get_settings(app: AppHandle) -> Result<BlinkySettings, String> {
     let mut openrouter_api_key = "".to_string();
     let mut nanogpt_api_key = "".to_string();
     let mut ollama_model = "".to_string();
+    let mut ollama_secondary_model = "".to_string();
     let mut provider_order = "".to_string();
     let mut custom_url = "".to_string();
     let mut custom_model = "".to_string();
@@ -545,6 +547,8 @@ async fn get_settings(app: AppHandle) -> Result<BlinkySettings, String> {
             nanogpt_api_key = val;
         } else if key == "BLINKY_OLLAMA_MODEL" {
             ollama_model = val;
+        } else if key == "BLINKY_OLLAMA_SECONDARY_MODEL" {
+            ollama_secondary_model = val;
         } else if key == "BLINKY_PROVIDER_ORDER" {
             provider_order = val.to_lowercase();
         } else if key == "BLINKY_CUSTOM_URL" {
@@ -568,6 +572,7 @@ async fn get_settings(app: AppHandle) -> Result<BlinkySettings, String> {
         openrouter_api_key,
         nanogpt_api_key,
         ollama_model,
+        ollama_secondary_model,
         provider_order,
         custom_url,
         custom_model,
@@ -589,6 +594,7 @@ async fn save_settings(
     openrouter_api_key: Option<String>,
     nanogpt_api_key: Option<String>,
     ollama_model: Option<String>,
+    ollama_secondary_model: Option<String>,
     provider_order: Option<String>,
     custom_url: String,
     custom_model: String,
@@ -625,6 +631,9 @@ async fn save_settings(
     if let Some(ref om) = ollama_model {
         updates.push(("BLINKY_OLLAMA_MODEL", om));
     }
+    if let Some(ref osm) = ollama_secondary_model {
+        updates.push(("BLINKY_OLLAMA_SECONDARY_MODEL", osm));
+    }
     if let Some(ref po) = provider_order {
         updates.push(("BLINKY_PROVIDER_ORDER", po));
     }
@@ -649,6 +658,11 @@ async fn sign_out_oauth(app: AppHandle, provider: String) -> Result<(), String> 
 #[tauri::command]
 async fn detect_local_ollama() -> Result<oauth::OllamaDetectionResult, String> {
     Ok(oauth::detect_local_ollama().await)
+}
+
+#[tauri::command]
+async fn pull_ollama_model(model: String) -> Result<String, String> {
+    oauth::pull_ollama_model(model).await
 }
 
 #[tauri::command]
@@ -1339,6 +1353,7 @@ pub fn run() {
             start_oauth_pkce,
             sign_out_oauth,
             detect_local_ollama,
+            pull_ollama_model,
             open_api_key_guide,
             log_debug_message,
             pause_wake_word,

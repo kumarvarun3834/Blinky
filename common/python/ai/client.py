@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from ai.groq_client import ask_groq_text, ask_groq_vision
 from ai.ollama_client import ask_ollama, ask_ollama_text
@@ -171,6 +172,77 @@ def _call_text_provider(provider: str, prompt: str, max_tokens: int) -> dict[str
     )
 
 
+PROVIDER_MODEL_ENV: dict[str, str] = {
+    "groq": "BLINKY_GROQ_MODEL",
+    "gemini": "GEMINI_MODEL",
+    "openrouter": "BLINKY_OPENROUTER_MODEL",
+    "nanogpt": "BLINKY_NANOGPT_MODEL",
+    "deepseek": "BLINKY_DEEPSEEK_MODEL",
+    "custom": "BLINKY_CUSTOM_MODEL",
+}
+
+DEFAULT_FAST_MODELS: dict[str, str] = {
+    "groq": "llama-3.1-8b-instant",
+    "gemini": "gemini-2.0-flash-lite",
+    "openrouter": "google/gemini-2.0-flash-exp:free",
+    "nanogpt": "gpt-4o-mini",
+    "deepseek": "deepseek-chat",
+}
+
+
+@contextmanager
+def _temporary_env(key: str, value: str) -> Iterator[None]:
+    prev = os.environ.get(key)
+    os.environ[key] = value
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = prev
+
+
+def _should_escalate_api_layer1(provider: str, env_key: str, layer1_model: str, prompt: str) -> bool:
+    """Use the fast/low-cost Layer 1 API/Auth model to triage whether Layer 2 is needed."""
+    triage_prompt = (
+        "Classify if the following user task requires a larger, higher-knowledge model "
+        "(multi-step reasoning, deep coding, or complex analysis) or can be handled by a small fast model. "
+        'Reply ONLY with JSON: {"complex": true} or {"complex": false}.\n\n'
+        f"Task:\n{prompt[:1200]}"
+    )
+    try:
+        with _temporary_env(env_key, layer1_model):
+            res = _call_text_provider(provider, triage_prompt, max_tokens=40)
+        return bool(res.get("complex", False))
+    except Exception as exc:
+        LOGGER.debug("API Layer 1 triage failed for %s (%s); escalating to Layer 2", provider, exc)
+        return True
+
+
+def _call_text_provider_two_layer(provider: str, prompt: str, max_tokens: int) -> dict[str, Any]:
+    """Route API/Auth text requests through Layer 1 (fast/token-saving) before escalating to Layer 2."""
+    if provider == "ollama" or os.getenv("BLINKY_TWO_LAYER_ROUTING", "1").strip() == "0":
+        return _call_text_provider(provider, prompt, max_tokens)
+
+    env_key = PROVIDER_MODEL_ENV.get(provider)
+    if not env_key:
+        return _call_text_provider(provider, prompt, max_tokens)
+
+    layer2_model = os.getenv(env_key, "").strip()
+    fast_env_key = f"BLINKY_{provider.upper()}_FAST_MODEL"
+    layer1_model = os.getenv(fast_env_key, "").strip() or DEFAULT_FAST_MODELS.get(provider, "")
+
+    if layer1_model and layer2_model and layer1_model != layer2_model:
+        if not _should_escalate_api_layer1(provider, env_key, layer1_model, prompt):
+            LOGGER.info("Handling simple task on %s Layer 1 (%s) to save tokens", provider, layer1_model)
+            with _temporary_env(env_key, layer1_model):
+                return _call_text_provider(provider, prompt, max_tokens)
+        LOGGER.info("Escalating %s task from Layer 1 (%s) to Layer 2 (%s)", provider, layer1_model, layer2_model)
+
+    return _call_text_provider(provider, prompt, max_tokens)
+
+
 def ask_model(prompt: str, screenshot_path: Path) -> dict[str, Any]:
     chain = get_provider_chain()
     if not chain:
@@ -219,7 +291,7 @@ def ask_text_model(prompt: str, max_tokens: int = 300) -> dict[str, Any]:
     primary_err: Exception | None = None
     for idx, provider in enumerate(chain):
         try:
-            return _call_text_provider(provider, prompt, max_tokens)
+            return _call_text_provider_two_layer(provider, prompt, max_tokens)
         except Exception as exc:
             if primary_err is None:
                 primary_err = exc

@@ -34,6 +34,7 @@ pub struct OllamaDetectionResult {
     pub available: bool,
     pub base_url: String,
     pub models: Vec<String>,
+    pub system_ram_gb: f64,
 }
 
 pub fn generate_code_verifier() -> Result<String, String> {
@@ -495,7 +496,58 @@ pub async fn sign_out_oauth_provider(
     Ok(())
 }
 
+fn get_system_ram_gb() -> f64 {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut mem = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ull_total_phys > 0 {
+            return (mem.ull_total_phys as f64) / (1024.0 * 1024.0 * 1024.0);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    if let Some(kb_str) = rest.split_whitespace().next() {
+                        if let Ok(kb) = kb_str.parse::<f64>() {
+                            return kb / (1024.0 * 1024.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0.0
+}
+
 pub async fn detect_local_ollama() -> OllamaDetectionResult {
+    let system_ram_gb = get_system_ram_gb();
     let base_url = std::env::var("BLINKY_OLLAMA_URL")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -517,6 +569,7 @@ pub async fn detect_local_ollama() -> OllamaDetectionResult {
                 available: false,
                 base_url,
                 models: vec![],
+                system_ram_gb,
             };
         }
     };
@@ -542,14 +595,45 @@ pub async fn detect_local_ollama() -> OllamaDetectionResult {
                 available: true,
                 base_url,
                 models,
+                system_ram_gb,
             }
         }
         _ => OllamaDetectionResult {
             available: false,
             base_url,
             models: vec![],
+            system_ram_gb,
         },
     }
+}
+
+pub async fn pull_ollama_model(model: String) -> Result<String, String> {
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Err("Model name cannot be empty.".to_string());
+    }
+    let base_url = std::env::var("BLINKY_OLLAMA_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+    let pull_url = format!("{base_url}/api/pull");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let resp = client
+        .post(&pull_url)
+        .json(&serde_json::json!({ "name": model, "stream": false }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Ollama at {base_url}: {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("Ollama pull failed ({status}): {text}"));
+    }
+    Ok(format!("Downloaded {model} successfully."))
 }
 
 pub async fn open_local_guide(section: Option<&str>) -> Result<(), String> {

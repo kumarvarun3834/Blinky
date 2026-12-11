@@ -15,7 +15,7 @@ import {
   shouldCompleteStepOnHighlightClick,
   shouldShowSummaryBubble,
 } from './lib/guidance';
-import { runTutor, cancelTutor, showOverlay, hideOverlay, resizeCommandWindow, setCommandWindowSize, getSettings, saveSettings, resizeAndMoveCommandWindow, clickElement, clickScreenPoint, openUrl, openFolder, typeText, scrollAtPoint, pauseWakeWord, resumeWakeWord, logDebugMessage, confirmRecipeSave, setAgentCursorVisibility, getSecureTransportInfo, getMobilePairingPayload, regenerateRemoteToken, openNotebookWindow, startOAuthPkce, signOutOAuth, detectLocalOllama, openApiKeyGuide } from './lib/tauri';
+import { runTutor, cancelTutor, showOverlay, hideOverlay, resizeCommandWindow, setCommandWindowSize, getSettings, saveSettings, resizeAndMoveCommandWindow, clickElement, clickScreenPoint, openUrl, openFolder, typeText, scrollAtPoint, pauseWakeWord, resumeWakeWord, logDebugMessage, confirmRecipeSave, setAgentCursorVisibility, getSecureTransportInfo, getMobilePairingPayload, regenerateRemoteToken, openNotebookWindow, startOAuthPkce, signOutOAuth, detectLocalOllama, pullOllamaModel, openApiKeyGuide } from './lib/tauri';
 
 import { linkCitationMarkers, preprocessMarkdown } from './lib/citations';
 import {
@@ -277,7 +277,11 @@ export function CommandBar() {
   const [deepseekApiKey, setDeepseekApiKey] = useState('');
   const [openrouterApiKey, setOpenrouterApiKey] = useState('');
   const [nanogptApiKey, setNanogptApiKey] = useState('');
-  const [ollamaModel, setOllamaModel] = useState('qwen2.5:7b');
+  const [ollamaModel, setOllamaModel] = useState('qwen2.5:1.5b');
+  const [ollamaSecondaryModel, setOllamaSecondaryModel] = useState(
+    () => localStorage.getItem('blinky_ollama_secondary_model') || 'qwen2.5:7b'
+  );
+  const [ollamaPullingModel, setOllamaPullingModel] = useState<string | null>(null);
   const [providerOrder, setProviderOrder] = useState<string[]>([]);
   const providerOrderRef = useRef<string[]>([]);
   const [selectedKeyProvider, setSelectedKeyProvider] = useState<'openrouter' | 'nanogpt' | 'ollama' | 'gemini' | 'groq' | 'deepseek' | 'assemblyai' | 'sarvam' | 'custom'>('gemini');
@@ -660,6 +664,10 @@ export function CommandBar() {
         if (s.openrouter_api_key) setOpenrouterApiKey(s.openrouter_api_key);
         if (s.nanogpt_api_key) setNanogptApiKey(s.nanogpt_api_key);
         if (s.ollama_model) setOllamaModel(s.ollama_model);
+        if (s.ollama_secondary_model) {
+          setOllamaSecondaryModel(s.ollama_secondary_model);
+          localStorage.setItem('blinky_ollama_secondary_model', s.ollama_secondary_model);
+        }
         if (s.custom_url) setCustomUrl(s.custom_url);
         if (s.custom_model) {
           setCustomModel(s.custom_model);
@@ -682,6 +690,7 @@ export function CommandBar() {
           s.nanogpt_api_key || ''
         );
         void refreshGeminiModels(s.gemini_api_key || geminiApiKey);
+        void handleDetectOllama(false);
       } catch (err) {
         console.error('Failed to load initial settings in CommandBar:', err);
       }
@@ -2619,6 +2628,17 @@ export function CommandBar() {
       setOllamaDetection(res);
       if (res.available) {
         const chosenModel = res.models[0] || ollamaModel || 'qwen2.5:7b';
+        if (!connectIfAvailable) {
+          setOauthNotice((prev) =>
+            prev ?? {
+              kind: 'success',
+              text:
+                res.models.length > 0
+                  ? `Local Ollama is installed (${res.models.length} model${res.models.length === 1 ? '' : 's'} found: ${res.models.slice(0, 3).join(', ')}).`
+                  : 'Local Ollama is installed and running at http://127.0.0.1:11434.',
+            }
+          );
+        }
         if (connectIfAvailable) {
           setOllamaModel(chosenModel);
           if (providerOrderRef.current.length === 0) {
@@ -2665,6 +2685,39 @@ export function CommandBar() {
       setOauthNotice({ kind: 'error', text: err?.message || 'Failed to probe local Ollama.' });
     } finally {
       setOllamaDetecting(false);
+    }
+  };
+
+  const getRecommendedOllamaModels = (ramGb?: number) => {
+    const isLowRam = Boolean(ramGb && ramGb > 0 && ramGb <= 8.5);
+    return {
+      primary: isLowRam ? 'qwen2.5:0.5b' : 'qwen2.5:1.5b',
+      primaryNote: isLowRam ? '~400 MB (<=8 GB RAM)' : '~990 MB (>8 GB RAM)',
+      secondary: 'qwen2.5:7b',
+      secondaryNote: '~4.7 GB (Higher Knowledge)',
+    };
+  };
+
+  const handlePullOllamaModel = async (modelName: string, layer: 'primary' | 'secondary') => {
+    const clean = modelName.trim();
+    if (!clean) return;
+    setOllamaPullingModel(clean);
+    setOauthNotice({ kind: 'success', text: `Downloading ${clean} via Ollama... this may take a few minutes.` });
+    try {
+      const msg = await pullOllamaModel(clean);
+      const res = await detectLocalOllama();
+      setOllamaDetection(res);
+      if (layer === 'primary') {
+        setOllamaModel(clean);
+      } else {
+        setOllamaSecondaryModel(clean);
+        localStorage.setItem('blinky_ollama_secondary_model', clean);
+      }
+      setOauthNotice({ kind: 'success', text: msg });
+    } catch (err: any) {
+      setOauthNotice({ kind: 'error', text: err?.message || `Failed to download ${clean}.` });
+    } finally {
+      setOllamaPullingModel(null);
     }
   };
 
@@ -4525,12 +4578,14 @@ export function CommandBar() {
                                   {ollamaDetecting
                                     ? 'Scanning...'
                                     : ollamaDetection?.available
-                                    ? 'Detected ✓'
+                                    ? 'Installed ✓'
                                     : 'Zero-Key Local AI'}
                                 </span>
                               </div>
                               <span className="picker-block-desc">
-                                Click to auto-detect local models on your PC — great offline fallback!
+                                {ollamaDetection?.available
+                                  ? `Local Ollama is installed (${ollamaDetection.models.length} model${ollamaDetection.models.length === 1 ? '' : 's'} ready). Click to connect.`
+                                  : 'Click to auto-detect local models on your PC — great offline fallback!'}
                               </span>
                             </button>
                           </div>
@@ -4708,35 +4763,125 @@ export function CommandBar() {
                                 {ollamaDetecting ? <Loader2 className="spin" size={12} /> : <RefreshCw size={12} />}
                                 <span>{ollamaDetecting ? 'Detecting...' : 'Detect & Connect Local Models'}</span>
                               </button>
-                              <input
-                                type="text"
-                                className="settings-text-input"
-                                style={{ flex: 1, minWidth: '160px' }}
-                                placeholder="Ollama model (e.g. qwen2.5:7b or gemma4:e4b)"
-                                value={ollamaModel}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setOllamaModel(val);
-                                  void saveSettings(
-                                    provider,
-                                    shortcut,
-                                    sarvamApiKey,
-                                    groqApiKey,
-                                    deepseekApiKey,
-                                    customUrl,
-                                    customModel,
-                                    customApiKey,
-                                    assemblyaiApiKey,
-                                    voiceProvider,
-                                    geminiApiKey,
-                                    openrouterApiKey,
-                                    nanogptApiKey,
-                                    val,
-                                    providerOrderRef.current.join(',')
-                                  );
-                                }}
-                              />
+                              {ollamaDetection?.system_ram_gb ? (
+                                <span className="settings-help-text" style={{ marginLeft: 'auto' }}>
+                                  System RAM: {ollamaDetection.system_ram_gb.toFixed(1)} GB
+                                </span>
+                              ) : null}
                             </div>
+
+                            {(() => {
+                              const rec = getRecommendedOllamaModels(ollamaDetection?.system_ram_gb);
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+                                  {/* Layer 1: Primary Fast Model */}
+                                  <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                                      <span className="settings-help-text" style={{ fontWeight: 600, color: '#e5e7eb' }}>
+                                        Layer 1 — Primary Model (Fast, 500 MB–1 GB)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="settings-guide-btn compact"
+                                        onClick={() => {
+                                          setOllamaModel(rec.primary);
+                                          void saveSettings(
+                                            provider, shortcut, sarvamApiKey, groqApiKey, deepseekApiKey,
+                                            customUrl, customModel, customApiKey, assemblyaiApiKey,
+                                            voiceProvider, geminiApiKey, openrouterApiKey, nanogptApiKey,
+                                            rec.primary, providerOrderRef.current.join(',')
+                                          );
+                                        }}
+                                      >
+                                        <span>Recommended: {rec.primary} ({rec.primaryNote})</span>
+                                      </button>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                      <input
+                                        type="text"
+                                        className="settings-text-input"
+                                        style={{ flex: 1, minWidth: '150px' }}
+                                        placeholder={`Primary model (e.g. ${rec.primary})`}
+                                        value={ollamaModel}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setOllamaModel(val);
+                                          void saveSettings(
+                                            provider, shortcut, sarvamApiKey, groqApiKey, deepseekApiKey,
+                                            customUrl, customModel, customApiKey, assemblyaiApiKey,
+                                            voiceProvider, geminiApiKey, openrouterApiKey, nanogptApiKey,
+                                            val, providerOrderRef.current.join(',')
+                                          );
+                                        }}
+                                      />
+                                      <button
+                                        type="button"
+                                        className="settings-btn-action"
+                                        disabled={Boolean(ollamaPullingModel) || !ollamaModel.trim()}
+                                        onClick={() => void handlePullOllamaModel(ollamaModel, 'primary')}
+                                      >
+                                        {ollamaPullingModel === ollamaModel.trim() ? <Loader2 className="spin" size={12} /> : <Download size={12} />}
+                                        <span>{ollamaPullingModel === ollamaModel.trim() ? 'Downloading...' : 'Download'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* Layer 2: Secondary Higher-Knowledge Model */}
+                                  <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                                      <span className="settings-help-text" style={{ fontWeight: 600, color: '#e5e7eb' }}>
+                                        Layer 2 — Secondary Model (Higher Knowledge, ~4 GB)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="settings-guide-btn compact"
+                                        onClick={() => {
+                                          setOllamaSecondaryModel(rec.secondary);
+                                          localStorage.setItem('blinky_ollama_secondary_model', rec.secondary);
+                                          void saveSettings(
+                                            provider, shortcut, sarvamApiKey, groqApiKey, deepseekApiKey,
+                                            customUrl, customModel, customApiKey, assemblyaiApiKey,
+                                            voiceProvider, geminiApiKey, openrouterApiKey, nanogptApiKey,
+                                            ollamaModel, providerOrderRef.current.join(','), rec.secondary
+                                          );
+                                        }}
+                                      >
+                                        <span>Recommended: {rec.secondary} ({rec.secondaryNote})</span>
+                                      </button>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                      <input
+                                        type="text"
+                                        className="settings-text-input"
+                                        style={{ flex: 1, minWidth: '150px' }}
+                                        placeholder={`Secondary model (e.g. ${rec.secondary})`}
+                                        value={ollamaSecondaryModel}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setOllamaSecondaryModel(val);
+                                          localStorage.setItem('blinky_ollama_secondary_model', val);
+                                          void saveSettings(
+                                            provider, shortcut, sarvamApiKey, groqApiKey, deepseekApiKey,
+                                            customUrl, customModel, customApiKey, assemblyaiApiKey,
+                                            voiceProvider, geminiApiKey, openrouterApiKey, nanogptApiKey,
+                                            ollamaModel, providerOrderRef.current.join(','), val
+                                          );
+                                        }}
+                                      />
+                                      <button
+                                        type="button"
+                                        className="settings-btn-action"
+                                        disabled={Boolean(ollamaPullingModel) || !ollamaSecondaryModel.trim()}
+                                        onClick={() => void handlePullOllamaModel(ollamaSecondaryModel, 'secondary')}
+                                      >
+                                        {ollamaPullingModel === ollamaSecondaryModel.trim() ? <Loader2 className="spin" size={12} /> : <Download size={12} />}
+                                        <span>{ollamaPullingModel === ollamaSecondaryModel.trim() ? 'Downloading...' : 'Download'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
                             {ollamaDetection?.available && ollamaDetection.models.length > 0 && (
                               <div className="fallback-quick-adds" style={{ marginTop: '8px' }}>
                                 <span className="settings-help-text">Detected:</span>
