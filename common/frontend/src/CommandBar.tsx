@@ -23,6 +23,7 @@ import {
   type DynamicModelItem,
   DEFAULT_GROQ_CATALOG,
   DEFAULT_GEMINI_CATALOG,
+  DEFAULT_OLLAMA_CATALOG,
 } from './lib/modelCatalog';
 import { getSarvamErrorMessage } from './lib/tts';
 import { SarvamSpeechToTextStream, SarvamTextToSpeechStream } from './lib/sarvamStream';
@@ -275,8 +276,12 @@ export function CommandBar() {
   const assemblyaiAudioSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const [groqApiKey, setGroqApiKey] = useState('');
   const [deepseekApiKey, setDeepseekApiKey] = useState('');
-  const [openrouterApiKey, setOpenrouterApiKey] = useState('');
-  const [nanogptApiKey, setNanogptApiKey] = useState('');
+  const [openrouterApiKey, setOpenrouterApiKey] = useState(
+    () => localStorage.getItem('blinky_openrouter_api_key') || ''
+  );
+  const [nanogptApiKey, setNanogptApiKey] = useState(
+    () => localStorage.getItem('blinky_nanogpt_api_key') || ''
+  );
   const [ollamaModel, setOllamaModel] = useState('qwen2.5:1.5b');
   const [ollamaSecondaryModel, setOllamaSecondaryModel] = useState(
     () => localStorage.getItem('blinky_ollama_secondary_model') || 'qwen2.5:7b'
@@ -577,6 +582,9 @@ export function CommandBar() {
   const [geminiModel, setGeminiModel] = useState<string>(() => {
     return localStorage.getItem('blinky_gemini_model') || 'gemini-2.5-flash';
   });
+  const [level2Provider, setLevel2Provider] = useState<string>(() => {
+    return localStorage.getItem('blinky_level2_provider') || 'gemini';
+  });
   const [geminiApiKey, setGeminiApiKey] = useState<string>(() => {
     return localStorage.getItem('blinky_gemini_api_key') || '';
   });
@@ -586,7 +594,14 @@ export function CommandBar() {
   const [geminiModelsList, setGeminiModelsList] = useState<DynamicModelItem[]>(DEFAULT_GEMINI_CATALOG);
   const [geminiModelsLoading, setGeminiModelsLoading] = useState<boolean>(false);
   const geminiFetchSeqRef = useRef<number>(0);
-  const [settingsTab, setSettingsTab] = useState<'agents' | 'keys' | 'mobile' | 'shortcuts' | 'about'>('agents');
+  const [settingsTab, setSettingsTab] = useState<'ai' | 'mobile' | 'shortcuts' | 'about'>('ai');
+
+  const updateLevel2Provider = (newProv: string) => {
+    const clean = newProv.toLowerCase().trim();
+    setLevel2Provider(clean);
+    localStorage.setItem('blinky_level2_provider', clean);
+    void refreshGeminiModels(clean);
+  };
 
   const updateGeminiModel = (newModel: string) => {
     const clean = newModel.trim();
@@ -2124,9 +2139,27 @@ export function CommandBar() {
             setGeminiApiKey(settings.gemini_api_key);
             localStorage.setItem('blinky_gemini_api_key', settings.gemini_api_key);
           }
-          setOpenrouterApiKey(settings.openrouter_api_key || '');
-          setNanogptApiKey(settings.nanogpt_api_key || '');
+          if (settings.openrouter_api_key) {
+            setOpenrouterApiKey(settings.openrouter_api_key);
+            localStorage.setItem('blinky_openrouter_api_key', settings.openrouter_api_key);
+          }
+          if (settings.nanogpt_api_key) {
+            setNanogptApiKey(settings.nanogpt_api_key);
+            localStorage.setItem('blinky_nanogpt_api_key', settings.nanogpt_api_key);
+          }
+          if (settings.assemblyai_api_key) {
+            setAssemblyaiApiKey(settings.assemblyai_api_key);
+            assemblyaiApiKeyRef.current = settings.assemblyai_api_key;
+          }
           if (settings.ollama_model) setOllamaModel(settings.ollama_model);
+          if (settings.ollama_secondary_model) {
+            setOllamaSecondaryModel(settings.ollama_secondary_model);
+            localStorage.setItem('blinky_ollama_secondary_model', settings.ollama_secondary_model);
+          }
+          if (settings.voice_provider) {
+            setVoiceProvider(settings.voice_provider as any);
+            voiceProviderRef.current = settings.voice_provider as any;
+          }
           setCustomUrl(settings.custom_url || '');
           setCustomModel(settings.custom_model || '');
           setCustomApiKey(settings.custom_api_key || '');
@@ -3055,15 +3088,6 @@ export function CommandBar() {
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node) &&
-        toggleButtonRef.current &&
-        !toggleButtonRef.current.contains(event.target as Node)
-      ) {
-        setShowSettings(false);
-      }
-
-      if (
         historyDropdownRef.current &&
         !historyDropdownRef.current.contains(event.target as Node) &&
         historyToggleRef.current &&
@@ -3074,7 +3098,6 @@ export function CommandBar() {
     }
 
     const handleBlur = () => {
-      setShowSettings(false);
       setShowHistory(false);
     };
 
@@ -3084,7 +3107,6 @@ export function CommandBar() {
     // Listen for Tauri window focus changes to handle global screen clicks
     const unlistenPromise = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused) {
-        setShowSettings(false);
         setShowHistory(false);
       }
     });
@@ -3315,10 +3337,6 @@ export function CommandBar() {
         >
           <div className="command-icon">
             <img src="/logo_text.png" alt="Blinky" style={{ height: 32, objectFit: 'contain' }} />
-          </div>
-
-          <div className="command-top-hint" data-tauri-drag-region>
-            Blinky app <span className="keys">Ctrl + Shift + {shortcut === 'Space' ? 'Space' : 'Enter'}</span>
           </div>
 
           <div className="command-actions">
@@ -4015,19 +4033,11 @@ export function CommandBar() {
               <div className="settings-modal-sidebar">
                 <button
                   type="button"
-                  className={`settings-sidebar-btn ${settingsTab === 'agents' ? 'active' : ''}`}
-                  onClick={() => setSettingsTab('agents')}
+                  className={`settings-sidebar-btn ${settingsTab === 'ai' ? 'active' : ''}`}
+                  onClick={() => setSettingsTab('ai')}
                 >
                   <Bot size={15} />
-                  <span>Multi-Agent Core</span>
-                </button>
-                <button
-                  type="button"
-                  className={`settings-sidebar-btn ${settingsTab === 'keys' ? 'active' : ''}`}
-                  onClick={() => setSettingsTab('keys')}
-                >
-                  <Key size={15} />
-                  <span>Auth &amp; API Keys</span>
+                  <span>AI &amp; Model Intelligence</span>
                 </button>
                 <button
                   type="button"
@@ -4057,39 +4067,25 @@ export function CommandBar() {
 
               {/* Content Area */}
               <div className="settings-modal-content">
-                {/* TAB 1: AGENTS */}
-                {settingsTab === 'agents' && (
+                {/* TAB 1: AI & MODEL INTELLIGENCE */}
+                {settingsTab === 'ai' && (
                   <>
-                    {/* Agent 1: Computer-Use Actuator */}
-                    <div className="settings-section-card settings-agent-card agent1-active">
+                    {/* LEVEL 1 CARD: Fast / Triage Model */}
+                    <div className="settings-section-card settings-agent-card level1-active">
                       <div className="settings-section-title">
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <Bot size={16} style={{ color: '#ff5a36' }} />
-                          <span>Agent 1: OS Actuator</span>
+                          <Zap size={16} style={{ color: '#ff5a36' }} />
+                          <span>Level 1: Fast / Triage Model</span>
                         </div>
-                        <span className="agent-badge-pill ember">Vision &amp; Computer Use</span>
+                        <span className="agent-badge-pill ember">Low Latency • Triage</span>
                       </div>
                       <p className="settings-help-text">
-                        Orchestrates natural language commands into vision-guided OS clicks, keystrokes, and workflows.
+                        Handles simple commands, quick classifications, and rapid UI actions. Select any local Ollama model or online API.
                       </p>
 
                       <div className="settings-input-group">
-                        <label className="settings-label">Backend Actuator Provider</label>
+                        <label className="settings-label">Level 1 Provider</label>
                         <div className="settings-provider-grid">
-                          <div
-                            className={`provider-grid-item ${provider === 'openrouter' ? 'active' : ''}`}
-                            onClick={() => updateProvider('openrouter')}
-                          >
-                            <Globe size={15} />
-                            <span className="provider-grid-item-label">OpenRouter (Auth)</span>
-                          </div>
-                          <div
-                            className={`provider-grid-item ${provider === 'nanogpt' ? 'active' : ''}`}
-                            onClick={() => updateProvider('nanogpt')}
-                          >
-                            <Sparkles size={15} />
-                            <span className="provider-grid-item-label">NanoGPT (Auth)</span>
-                          </div>
                           <div
                             className={`provider-grid-item ${provider === 'ollama' ? 'active' : ''}`}
                             onClick={() => updateProvider('ollama')}
@@ -4102,14 +4098,28 @@ export function CommandBar() {
                             onClick={() => updateProvider('groq')}
                           >
                             <Zap size={15} />
-                            <span className="provider-grid-item-label">Groq Llama/Qwen</span>
+                            <span className="provider-grid-item-label">Groq</span>
                           </div>
                           <div
-                            className={`provider-grid-item ${provider === 'deepseek' ? 'active' : ''}`}
-                            onClick={() => updateProvider('deepseek')}
+                            className={`provider-grid-item ${provider === 'openrouter' ? 'active' : ''}`}
+                            onClick={() => updateProvider('openrouter')}
+                          >
+                            <Globe size={15} />
+                            <span className="provider-grid-item-label">OpenRouter</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${provider === 'nanogpt' ? 'active' : ''}`}
+                            onClick={() => updateProvider('nanogpt')}
+                          >
+                            <Sparkles size={15} />
+                            <span className="provider-grid-item-label">NanoGPT</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${provider === 'gemini' ? 'active' : ''}`}
+                            onClick={() => updateProvider('gemini')}
                           >
                             <Brain size={15} />
-                            <span className="provider-grid-item-label">DeepSeek V3</span>
+                            <span className="provider-grid-item-label">Google Gemini</span>
                           </div>
                           <div
                             className={`provider-grid-item ${provider === 'custom' ? 'active' : ''}`}
@@ -4121,10 +4131,10 @@ export function CommandBar() {
                         </div>
                       </div>
 
-                      {/* Model Selector & Search for Agent 1 */}
+                      {/* Model Selector & Search for Level 1 */}
                       <div className="settings-input-group">
                         <div className="settings-input-header">
-                          <label className="settings-label">Actuator Model</label>
+                          <label className="settings-label">Level 1 Model</label>
                           <button
                             type="button"
                             className="settings-btn-action settings-btn-secondary"
@@ -4137,7 +4147,7 @@ export function CommandBar() {
                           </button>
                         </div>
 
-                        <div className="settings-search-container">
+                        <div className={`settings-search-container ${isAgent1SearchOpen ? 'is-open' : ''}`}>
                           <div className="settings-model-selector-row">
                             <div className="settings-model-info">
                               <span className="settings-model-name">{agent1Model}</span>
@@ -4183,7 +4193,7 @@ export function CommandBar() {
                               <input
                                 type="text"
                                 className="settings-text-input"
-                                placeholder="Search models (e.g. qwen, llama, deepseek)..."
+                                placeholder="Search Level 1 models (e.g. gemma3:4b, llama-3.1)..."
                                 value={agent1SearchQuery}
                                 onChange={(e) => setAgent1SearchQuery(e.target.value)}
                                 autoFocus
@@ -4205,8 +4215,17 @@ export function CommandBar() {
                                       }}
                                     >
                                       <div>
-                                        <div style={{ fontWeight: 600 }}>{m.name || m.id}</div>
-                                        <div style={{ fontSize: '10px', color: '#94a3b8' }}>{m.id}</div>
+                                        <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                          <span>{m.name || m.id}</span>
+                                          {m.badge && (
+                                            <span className={`auth-pill ${m.isInstalled ? 'connected' : ''}`} style={{ fontSize: '9.5px', padding: '1px 6px' }}>
+                                              {m.badge}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>
+                                          {m.desc || m.sizeGb || m.id}
+                                        </div>
                                       </div>
                                       {agent1Model === m.id && <Check size={14} style={{ color: '#ff5a36' }} />}
                                     </div>
@@ -4218,42 +4237,91 @@ export function CommandBar() {
                       </div>
                     </div>
 
-                    {/* Agent 2: Knowledge & RAG (Gemini) */}
-                    <div className="settings-section-card settings-agent-card agent2-active">
+                    {/* LEVEL 2 CARD: Complex Reasoning & Deep Knowledge Model */}
+                    <div className="settings-section-card settings-agent-card level2-active">
                       <div className="settings-section-title">
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <Brain size={16} style={{ color: '#c084fc' }} />
-                          <span>Agent 2: Knowledge &amp; RAG</span>
+                          <span>Level 2: Complex Reasoning &amp; Deep Knowledge Model</span>
                         </div>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <span className="agent-badge-pill violet">Google Gemini</span>
-                          <span className="agent-badge-pill violet">FastEmbed</span>
-                        </div>
+                        <span className="agent-badge-pill violet">High Knowledge • Coding</span>
                       </div>
                       <p className="settings-help-text">
-                        Powers document synthesis, smart context grounding, offline/online vector search, and web citations.
+                        Escalates complex multi-step reasoning, deep coding, and document synthesis tasks. Select local Ollama or an external cloud provider.
                       </p>
 
                       <div className="settings-input-group">
+                        <label className="settings-label">Level 2 Provider</label>
+                        <div className="settings-provider-grid">
+                          <div
+                            className={`provider-grid-item ${level2Provider === 'ollama' ? 'active' : ''}`}
+                            onClick={() => updateLevel2Provider('ollama')}
+                          >
+                            <Cpu size={15} />
+                            <span className="provider-grid-item-label">Ollama (Local)</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${level2Provider === 'gemini' ? 'active' : ''}`}
+                            onClick={() => updateLevel2Provider('gemini')}
+                          >
+                            <Brain size={15} />
+                            <span className="provider-grid-item-label">Google Gemini</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${level2Provider === 'groq' ? 'active' : ''}`}
+                            onClick={() => updateLevel2Provider('groq')}
+                          >
+                            <Zap size={15} />
+                            <span className="provider-grid-item-label">Groq</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${level2Provider === 'openrouter' ? 'active' : ''}`}
+                            onClick={() => updateLevel2Provider('openrouter')}
+                          >
+                            <Globe size={15} />
+                            <span className="provider-grid-item-label">OpenRouter</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${level2Provider === 'nanogpt' ? 'active' : ''}`}
+                            onClick={() => updateLevel2Provider('nanogpt')}
+                          >
+                            <Sparkles size={15} />
+                            <span className="provider-grid-item-label">NanoGPT</span>
+                          </div>
+                          <div
+                            className={`provider-grid-item ${level2Provider === 'deepseek' ? 'active' : ''}`}
+                            onClick={() => updateLevel2Provider('deepseek')}
+                          >
+                            <Brain size={15} />
+                            <span className="provider-grid-item-label">DeepSeek V3</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="settings-input-group">
                         <div className="settings-input-header">
-                          <label className="settings-label">Gemini Model</label>
+                          <label className="settings-label">Level 2 Model</label>
                           <button
                             type="button"
                             className="settings-btn-action settings-btn-secondary"
                             style={{ padding: '3px 8px', fontSize: '10.5px' }}
-                            onClick={() => void refreshGeminiModels()}
+                            onClick={() => void refreshGeminiModels(level2Provider)}
                             disabled={geminiModelsLoading}
                           >
                             <RefreshCw className={geminiModelsLoading ? 'spin' : ''} size={11} />
-                            <span>{geminiModelsLoading ? 'Fetching...' : 'Sync Catalog'}</span>
+                            <span>{geminiModelsLoading ? 'Fetching...' : 'Sync Models'}</span>
                           </button>
                         </div>
 
-                        <div className="settings-search-container">
+                        <div className={`settings-search-container ${isGeminiSearchOpen ? 'is-open' : ''}`}>
                           <div className="settings-model-selector-row">
                             <div className="settings-model-info">
-                              <span className="settings-model-name">{geminiModel}</span>
-                              <span className="settings-model-sub">Multimodal &amp; RAG Core</span>
+                              <span className="settings-model-name">
+                                {level2Provider === 'ollama' ? ollamaSecondaryModel : geminiModel}
+                              </span>
+                              <span className="settings-model-sub">
+                                Provider: {level2Provider.toUpperCase()}
+                              </span>
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                               <button
@@ -4267,7 +4335,24 @@ export function CommandBar() {
                               <button
                                 type="button"
                                 className="settings-btn-action settings-btn-secondary"
-                                onClick={() => handleTestPing('gemini', geminiApiKey, geminiModel)}
+                                onClick={() =>
+                                  handleTestPing(
+                                    level2Provider,
+                                    level2Provider === 'gemini'
+                                      ? geminiApiKey
+                                      : level2Provider === 'groq'
+                                      ? groqApiKey
+                                      : level2Provider === 'deepseek'
+                                      ? deepseekApiKey
+                                      : level2Provider === 'openrouter'
+                                      ? openrouterApiKey
+                                      : level2Provider === 'nanogpt'
+                                      ? nanogptApiKey
+                                      : customApiKey,
+                                    level2Provider === 'ollama' ? ollamaSecondaryModel : geminiModel,
+                                    customUrl
+                                  )
+                                }
                                 disabled={pingTesting}
                               >
                                 ⚡ Ping
@@ -4280,13 +4365,13 @@ export function CommandBar() {
                               <input
                                 type="text"
                                 className="settings-text-input"
-                                placeholder="Search Gemini models (e.g. 2.5-flash, pro, exp)..."
+                                placeholder="Search Level 2 models (e.g. qwen3.5:9b, 2.5-flash, pro)..."
                                 value={geminiSearchQuery}
                                 onChange={(e) => setGeminiSearchQuery(e.target.value)}
                                 autoFocus
                               />
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px' }}>
-                                {geminiModelsList
+                                {(level2Provider === 'ollama' ? agent1ModelsList : geminiModelsList)
                                   .filter((m) =>
                                     m.id.toLowerCase().includes(geminiSearchQuery.toLowerCase()) ||
                                     (m.name && m.name.toLowerCase().includes(geminiSearchQuery.toLowerCase()))
@@ -4295,15 +4380,49 @@ export function CommandBar() {
                                   .map((m) => (
                                     <div
                                       key={m.id}
-                                      className={`settings-search-item ${geminiModel === m.id ? 'selected' : ''}`}
+                                      className={`settings-search-item ${
+                                        (level2Provider === 'ollama' ? ollamaSecondaryModel : geminiModel) === m.id ? 'selected' : ''
+                                      }`}
                                       onClick={() => {
-                                        updateGeminiModel(m.id);
+                                        if (level2Provider === 'ollama') {
+                                          setOllamaSecondaryModel(m.id);
+                                          localStorage.setItem('blinky_ollama_secondary_model', m.id);
+                                          void saveSettings(
+                                            provider,
+                                            shortcut,
+                                            sarvamApiKey,
+                                            groqApiKey,
+                                            deepseekApiKey,
+                                            customUrl,
+                                            customModel,
+                                            customApiKey,
+                                            assemblyaiApiKey,
+                                            voiceProvider,
+                                            geminiApiKey,
+                                            openrouterApiKey,
+                                            nanogptApiKey,
+                                            ollamaModel,
+                                            providerOrderRef.current.join(','),
+                                            m.id
+                                          );
+                                        } else {
+                                          updateGeminiModel(m.id);
+                                        }
                                         setIsGeminiSearchOpen(false);
                                       }}
                                     >
                                       <div>
-                                        <div style={{ fontWeight: 600 }}>{m.name || m.id}</div>
-                                        <div style={{ fontSize: '10px', color: '#94a3b8' }}>{m.id}</div>
+                                        <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                          <span>{m.name || m.id}</span>
+                                          {m.badge && (
+                                            <span className={`auth-pill ${m.isInstalled ? 'connected' : ''}`} style={{ fontSize: '9.5px', padding: '1px 6px' }}>
+                                              {m.badge}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>
+                                          {m.desc || m.sizeGb || m.id}
+                                        </div>
                                       </div>
                                       {geminiModel === m.id && <Check size={14} style={{ color: '#c084fc' }} />}
                                     </div>
@@ -4827,6 +4946,43 @@ export function CommandBar() {
 
                             {(() => {
                               const rec = getRecommendedOllamaModels(ollamaDetection?.system_ram_gb);
+                              const optionsMap = new Map<string, string>();
+
+                              // 1. Add detected installed models from Ollama daemon
+                              if (ollamaDetection?.models && Array.isArray(ollamaDetection.models)) {
+                                ollamaDetection.models.forEach((m) => {
+                                  if (typeof m === 'string' && m.trim()) {
+                                    optionsMap.set(m.trim(), `${m.trim()} (Installed ✓)`);
+                                  }
+                                });
+                              }
+
+                              // 2. Add standard catalog models if not already in optionsMap
+                              DEFAULT_OLLAMA_CATALOG.forEach((m) => {
+                                if (m && m.id && !optionsMap.has(m.id)) {
+                                  const sizeStr = m.sizeGb ? ` (${m.sizeGb})` : '';
+                                  optionsMap.set(m.id, `${m.id}${sizeStr}`);
+                                }
+                              });
+
+                              // 3. Add current selections if not present
+                              if (ollamaModel && typeof ollamaModel === 'string' && ollamaModel.trim() && !optionsMap.has(ollamaModel.trim())) {
+                                optionsMap.set(ollamaModel.trim(), `${ollamaModel.trim()} (Current)`);
+                              }
+                              if (ollamaSecondaryModel && typeof ollamaSecondaryModel === 'string' && ollamaSecondaryModel.trim() && !optionsMap.has(ollamaSecondaryModel.trim())) {
+                                optionsMap.set(ollamaSecondaryModel.trim(), `${ollamaSecondaryModel.trim()} (Current)`);
+                              }
+
+                              // 4. Default fallback recommendations
+                              if (rec.primary && !optionsMap.has(rec.primary)) {
+                                optionsMap.set(rec.primary, `${rec.primary} (${rec.primaryNote})`);
+                              }
+                              if (rec.secondary && !optionsMap.has(rec.secondary)) {
+                                optionsMap.set(rec.secondary, `${rec.secondary} (${rec.secondaryNote})`);
+                              }
+
+                              const ollamaOptionsList = Array.from(optionsMap.entries());
+
                               return (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
                                   {/* Layer 1: Primary Fast Model */}
@@ -4852,15 +5008,14 @@ export function CommandBar() {
                                       </button>
                                     </div>
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                      <input
-                                        type="text"
-                                        className="settings-text-input"
+                                      <select
+                                        className="settings-select"
                                         style={{ flex: 1, minWidth: '150px' }}
-                                        placeholder={`Primary model (e.g. ${rec.primary})`}
                                         value={ollamaModel}
                                         onChange={(e) => {
                                           const val = e.target.value;
                                           setOllamaModel(val);
+                                          setAgent1Model(val);
                                           void saveSettings(
                                             provider, shortcut, sarvamApiKey, groqApiKey, deepseekApiKey,
                                             customUrl, customModel, customApiKey, assemblyaiApiKey,
@@ -4868,7 +5023,13 @@ export function CommandBar() {
                                             val, providerOrderRef.current.join(',')
                                           );
                                         }}
-                                      />
+                                      >
+                                        {ollamaOptionsList.map(([id, label]) => (
+                                          <option key={id} value={id}>
+                                            {label}
+                                          </option>
+                                        ))}
+                                      </select>
                                       <button
                                         type="button"
                                         className="settings-btn-action"
@@ -4905,11 +5066,9 @@ export function CommandBar() {
                                       </button>
                                     </div>
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                      <input
-                                        type="text"
-                                        className="settings-text-input"
+                                      <select
+                                        className="settings-select"
                                         style={{ flex: 1, minWidth: '150px' }}
-                                        placeholder={`Secondary model (e.g. ${rec.secondary})`}
                                         value={ollamaSecondaryModel}
                                         onChange={(e) => {
                                           const val = e.target.value;
@@ -4922,7 +5081,13 @@ export function CommandBar() {
                                             ollamaModel, providerOrderRef.current.join(','), val
                                           );
                                         }}
-                                      />
+                                      >
+                                        {ollamaOptionsList.map(([id, label]) => (
+                                          <option key={id} value={id}>
+                                            {label}
+                                          </option>
+                                        ))}
+                                      </select>
                                       <button
                                         type="button"
                                         className="settings-btn-action"

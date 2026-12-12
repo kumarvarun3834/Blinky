@@ -4,6 +4,8 @@ export interface DynamicModelItem {
   desc?: string;
   badge?: string;
   isCustom?: boolean;
+  sizeGb?: string;
+  isInstalled?: boolean;
 }
 
 const DECOMMISSIONED_GROQ_MODELS = new Set([
@@ -33,11 +35,13 @@ export const DEFAULT_GEMINI_CATALOG: DynamicModelItem[] = [
 ];
 
 export const DEFAULT_OLLAMA_CATALOG: DynamicModelItem[] = [
-  { id: 'qwen2.5:7b', name: 'Qwen 2.5 7B', badge: 'Recommended', desc: 'Local instruction-following model' },
-  { id: 'llama3.2:latest', name: 'Llama 3.2', badge: 'Fast Local', desc: 'Lightweight local model' },
-  { id: 'deepseek-r1:8b', name: 'DeepSeek R1 8B', badge: 'Local Reasoning', desc: 'Local reasoning model' },
-  { id: 'mistral:latest', name: 'Mistral 7B', badge: 'Stable', desc: 'Fast general-purpose local model' },
-  { id: 'llava:latest', name: 'LLaVA', badge: 'Vision', desc: 'Local multimodal vision model' },
+  { id: 'gemma3:4b', name: 'gemma3:4b', badge: 'Fast Local', desc: '4.3B • 3.1 GB • Fast Triage & Vision', sizeGb: '3.1 GB', isInstalled: false },
+  { id: 'qwen3.5:9b', name: 'qwen3.5:9b', badge: 'High Knowledge', desc: '9.7B • 6.1 GB • Deep Reasoning & Code', sizeGb: '6.1 GB', isInstalled: false },
+  { id: 'qwen2.5:7b', name: 'qwen2.5:7b', badge: 'Recommended', desc: '7.6B • 4.7 GB • Fast Instruction & Code', sizeGb: '4.7 GB', isInstalled: false },
+  { id: 'llama3.2:latest', name: 'llama3.2:latest', badge: 'Fast Local', desc: '3.2B • 2.0 GB • Lightweight Local Model', sizeGb: '2.0 GB', isInstalled: false },
+  { id: 'deepseek-r1:8b', name: 'deepseek-r1:8b', badge: 'Local Reasoning', desc: '8.0B • 4.9 GB • Local Chain-of-Thought', sizeGb: '4.9 GB', isInstalled: false },
+  { id: 'mistral:latest', name: 'mistral:latest', badge: 'Stable', desc: '7.2B • 4.1 GB • Fast General-Purpose', sizeGb: '4.1 GB', isInstalled: false },
+  { id: 'llava:latest', name: 'llava:latest', badge: 'Vision', desc: '7.0B • 4.5 GB • Multimodal Vision Model', sizeGb: '4.5 GB', isInstalled: false },
 ];
 
 export const DEFAULT_DEEPSEEK_CATALOG: DynamicModelItem[] = [
@@ -172,17 +176,39 @@ export async function fetchDynamicModels(
   if (prov === 'ollama') {
     try {
       const res = await fetch('http://localhost:11434/api/tags');
+      const installedModels: DynamicModelItem[] = [];
+      const installedIds = new Set<string>();
+
       if (res.ok) {
         const data = await res.json();
         const rawList = Array.isArray(data.models) ? data.models : [];
-        const models: DynamicModelItem[] = rawList.map((m: any) => ({
-          id: m.name || m.model,
-          name: m.name || m.model,
-          desc: `Local Ollama model (${Math.round((m.size || 0) / (1024 * 1024))} MB)`,
-          badge: 'Local',
-        }));
-        if (models.length > 0) return { models, isLive: true };
+        for (const m of rawList) {
+          const id = m.name || m.model;
+          if (!id) continue;
+          installedIds.add(id);
+          const sizeMb = Math.round((m.size || 0) / (1024 * 1024));
+          const sizeGbStr = m.size ? (m.size / (1024 * 1024 * 1024)).toFixed(1) + ' GB' : `${sizeMb} MB`;
+          const paramStr = m.details?.parameter_size ? `${m.details.parameter_size} • ` : '';
+          installedModels.push({
+            id,
+            name: id,
+            desc: `Installed • ${paramStr}${sizeGbStr}`,
+            badge: 'Installed ✓',
+            sizeGb: sizeGbStr,
+            isInstalled: true,
+          });
+        }
       }
+
+      // Merge popular downloadable models that are not installed yet
+      const availableDownloads = DEFAULT_OLLAMA_CATALOG.filter((m) => !installedIds.has(m.id)).map((m) => ({
+        ...m,
+        isInstalled: false,
+        badge: 'Available',
+      }));
+
+      const combined = [...installedModels, ...availableDownloads];
+      if (combined.length > 0) return { models: combined, isLive: installedModels.length > 0 };
     } catch {
       // Fallback
     }
