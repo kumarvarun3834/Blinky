@@ -378,7 +378,12 @@ export function CommandBar() {
     return derived;
   };
 
-  const applyProviderOrder = (nextOrder: string[], overridePrimary?: string, persist = true) => {
+  const applyProviderOrder = async (
+    nextOrder: string[],
+    overridePrimary?: string,
+    persist = true,
+    keyOverrides?: { openrouterApiKey?: string; nanogptApiKey?: string }
+  ) => {
     const deduped = Array.from(
       new Set(
         nextOrder
@@ -395,23 +400,27 @@ export function CommandBar() {
     }
 
     if (persist) {
-      void saveSettings(
-        nextPrimary,
-        shortcut,
-        sarvamApiKey,
-        groqApiKey,
-        deepseekApiKey,
-        customUrl,
-        customModel,
-        customApiKey,
-        assemblyaiApiKey,
-        voiceProvider,
-        geminiApiKey,
-        openrouterApiKey,
-        nanogptApiKey,
-        ollamaModel,
-        deduped.join(',')
-      ).catch((err) => console.error('Failed to save provider fallback order:', err));
+      try {
+        await saveSettings(
+          nextPrimary,
+          shortcut,
+          sarvamApiKey,
+          groqApiKey,
+          deepseekApiKey,
+          customUrl,
+          customModel,
+          customApiKey,
+          assemblyaiApiKey,
+          voiceProvider,
+          geminiApiKey,
+          keyOverrides?.openrouterApiKey !== undefined ? keyOverrides.openrouterApiKey : openrouterApiKey,
+          keyOverrides?.nanogptApiKey !== undefined ? keyOverrides.nanogptApiKey : nanogptApiKey,
+          ollamaModel,
+          deduped.join(',')
+        );
+      } catch (err) {
+        console.error('Failed to save provider fallback order:', err);
+      }
     }
   };
 
@@ -460,11 +469,13 @@ export function CommandBar() {
   const updateAgent1Model = (newModel: string) => {
     const clean = newModel.trim();
     if (!clean) return;
+    const prov = provider.toLowerCase().trim();
     setAgent1Model(clean);
     localStorage.setItem('blinky_agent1_model', clean);
-    if (provider.toLowerCase().trim() === 'custom') {
+    localStorage.setItem(`blinky_model_${prov}`, clean);
+    if (prov === 'custom') {
       void updateCustomModel(clean);
-    } else if (provider.toLowerCase().trim() === 'ollama') {
+    } else if (prov === 'ollama') {
       setOllamaModel(clean);
       const nextOrder = ensureProviderInOrder('ollama', providerOrderRef.current.length === 0);
       void saveSettings(
@@ -482,6 +493,44 @@ export function CommandBar() {
         openrouterApiKey,
         nanogptApiKey,
         clean,
+        nextOrder.join(',')
+      );
+    } else if (prov === 'openrouter') {
+      const nextOrder = ensureProviderInOrder('openrouter', providerOrderRef.current.length === 0);
+      void saveSettings(
+        provider,
+        shortcut,
+        sarvamApiKey,
+        groqApiKey,
+        deepseekApiKey,
+        customUrl,
+        customModel,
+        customApiKey,
+        assemblyaiApiKey,
+        voiceProvider,
+        geminiApiKey,
+        openrouterApiKey,
+        nanogptApiKey,
+        ollamaModel,
+        nextOrder.join(',')
+      );
+    } else if (prov === 'nanogpt') {
+      const nextOrder = ensureProviderInOrder('nanogpt', providerOrderRef.current.length === 0);
+      void saveSettings(
+        provider,
+        shortcut,
+        sarvamApiKey,
+        groqApiKey,
+        deepseekApiKey,
+        customUrl,
+        customModel,
+        customApiKey,
+        assemblyaiApiKey,
+        voiceProvider,
+        geminiApiKey,
+        openrouterApiKey,
+        nanogptApiKey,
+        ollamaModel,
         nextOrder.join(',')
       );
     }
@@ -2557,7 +2606,8 @@ export function CommandBar() {
         nextOrKey,
         nextNgKey,
         ollamaModel,
-        nextOrder.join(',')
+        nextOrder.join(','),
+        ollamaSecondaryModel
       );
 
       if (targetProvider === 'openrouter') {
@@ -2608,7 +2658,12 @@ export function CommandBar() {
       if (targetProvider === 'nanogpt') setNanogptApiKey('');
       const nextOrder = providerOrderRef.current.filter((p) => p !== targetProvider);
       const nextPrimary = nextOrder[0] || (provider === targetProvider ? 'groq' : provider);
-      applyProviderOrder(nextOrder, nextPrimary, true);
+      await applyProviderOrder(
+        nextOrder,
+        nextPrimary,
+        true,
+        targetProvider === 'openrouter' ? { openrouterApiKey: '' } : { nanogptApiKey: '' }
+      );
       setOauthNotice({
         kind: 'info',
         text: `Disconnected ${targetProvider === 'openrouter' ? 'OpenRouter' : 'NanoGPT'} account.`,

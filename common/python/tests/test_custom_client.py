@@ -99,7 +99,7 @@ class TestCustomClient(unittest.TestCase):
             ):
                 res = ask_model("Inspect screen", Path("screen.png"))
                 self.assertEqual(res["summary"], "From Ollama")
-                mock_ollama.assert_called_once_with("Inspect screen")
+                mock_ollama.assert_called_once_with("Inspect screen", screenshot_path=Path("screen.png"))
 
             with (
                 patch("ai.gemini_client.ask_gemini_text", side_effect=RuntimeError("Gemini down")),
@@ -139,7 +139,7 @@ class TestCustomClient(unittest.TestCase):
             ):
                 res = ask_text_model("Hi", max_tokens=200)
                 self.assertEqual(res, {"route": "chat"})
-                mock_or_txt.assert_called_once_with("Hi", max_tokens=200, provider_override="openrouter")
+                mock_or_txt.assert_called_once_with("Hi", max_tokens=200, provider_override="openrouter", model_override=None)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,8 @@ def _display_app_name(app_name: str, normalized: str) -> str:
 
 
 def _import_app_inventory():
+    if "win_app_inventory_mod" in sys.modules:
+        return sys.modules["win_app_inventory_mod"]
     win_dir = str(Path(__file__).resolve().parent)
     if win_dir not in sys.path:
         sys.path.insert(0, win_dir)

@@ -22,6 +22,7 @@ captures and OCR boxes. Clicks go through cua-driver's `scope="desktop"` path.
 from __future__ import annotations
 
 import base64
+import os
 from pathlib import Path
 import platform
 import sys

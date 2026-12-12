@@ -329,6 +329,7 @@ def register_custom_app(
     exe_name = Path(resolved_exec).name.lower()
 
     result_entry: Optional[dict] = None
+    should_clear_cache = False
     with _CUSTOM_LOCK:
         items = _read_custom_apps_raw()
         existing: Optional[dict] = None
@@ -354,7 +355,7 @@ def register_custom_app(
             }
             items.append(entry)
             _write_custom_apps_raw(items)
-            clear_cache()
+            should_clear_cache = True
             LOGGER.info("Registered custom app '%s' -> %s", display_name, resolved_exec)
             result_entry = dict(entry, running=False)
         else:
@@ -371,6 +372,8 @@ def register_custom_app(
                 existing["launch_count"] = int(existing.get("launch_count") or 0) + 1
             _write_custom_apps_raw(items)
             result_entry = dict(existing, running=False)
+    if should_clear_cache:
+        clear_cache()
     return result_entry
 
 

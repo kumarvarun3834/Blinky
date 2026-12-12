@@ -189,6 +189,7 @@ def ask_gemini_vision(
 def ask_gemini_text(
     prompt: str,
     max_tokens: int = 1000,
+    model_override: str | None = None,
 ) -> dict[str, Any]:
     """Queries Gemini text model with model fallback."""
     try:
@@ -196,7 +197,12 @@ def ask_gemini_text(
         client = _get_gemini_client()
         if client is None:
             raise RuntimeError("Gemini client not available. Set GEMINI_API_KEY in .env.")
-        for model_name in _get_candidate_models():
+        candidates = (
+            [model_override.strip()] + [m for m in _get_candidate_models() if m != model_override.strip()]
+            if (model_override or "").strip()
+            else _get_candidate_models()
+        )
+        for model_name in candidates:
             try:
                 resp = client.models.generate_content(
                     model=model_name,

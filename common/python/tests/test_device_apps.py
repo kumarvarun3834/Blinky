@@ -14,11 +14,16 @@ if str(COMMON_PY) not in sys.path:
     sys.path.insert(0, str(COMMON_PY))
 
 
+import importlib.util
+
 def _load_windows_app_inventory():
-    if str(WINDOWS_PY) not in sys.path:
-        sys.path.insert(0, str(WINDOWS_PY))
-    import app_inventory  # type: ignore[import-not-found]
-    return app_inventory
+    spec = importlib.util.spec_from_file_location("win_app_inventory_mod", WINDOWS_PY / "app_inventory.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("Could not load windows app_inventory")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["win_app_inventory_mod"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 win_app_inventory = _load_windows_app_inventory()
@@ -29,6 +34,7 @@ class WindowsAppInventoryTests(unittest.TestCase):
         win_app_inventory.clear_cache()
         self.addCleanup(win_app_inventory.clear_cache)
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows os.name and pathlib")
     def test_start_apps_parses_bom_json_and_filters_help_files(self) -> None:
         stdout = "\ufeff" + json.dumps([
             {"Name": "Spotify", "AppID": "SpotifyAB.SpotifyMusic!Spotify"},
@@ -36,10 +42,7 @@ class WindowsAppInventoryTests(unittest.TestCase):
             {"Name": "Notepad", "AppID": r"C:\Windows\System32\notepad.exe"},
         ])
         completed = Mock(returncode=0, stdout=stdout)
-        with (
-            patch.object(win_app_inventory.os, "name", "nt"),
-            patch.object(win_app_inventory.subprocess, "run", return_value=completed),
-        ):
+        with patch.object(win_app_inventory.subprocess, "run", return_value=completed):
             apps = win_app_inventory._start_apps()
 
         names = [a["name"] for a in apps]
@@ -434,6 +437,7 @@ class TestCustomAppDiscoveryAndLauncher(unittest.TestCase):
                 rufus_exe.unlink()
                 self.assertEqual(win_app_inventory.load_custom_apps(validate_exists=True), [])
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows os.name and pathlib")
     def test_register_running_process_captures_custom_exe_and_skips_system_or_startapps(self) -> None:
         import os
 
@@ -447,7 +451,6 @@ class TestCustomAppDiscoveryAndLauncher(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {"BLINKY_CUSTOM_APPS_PATH": str(store_path)}),
-                patch.object(win_app_inventory.os, "name", "nt"),
                 patch.object(win_app_inventory, "_start_apps", return_value=[]),
                 patch.object(
                     win_app_inventory,
@@ -554,6 +557,7 @@ class TestCustomAppDiscoveryAndLauncher(unittest.TestCase):
                 self.assertIsNotNone(m_new)
                 self.assertEqual(m_new["name"], "Ventoy2Disk")
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows os.name and pathlib")
     def test_fast_launcher_uses_inventory_before_windows_search_fallback(self) -> None:
         import os
 
@@ -571,7 +575,6 @@ class TestCustomAppDiscoveryAndLauncher(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {"BLINKY_CUSTOM_APPS_PATH": str(store_path)}),
-                patch.object(win_app_inventory.os, "name", "nt"),
                 patch.object(win_app_inventory, "_start_apps", return_value=[]),
                 patch.object(win_app_inventory, "_registry_app_paths", return_value=[]),
                 patch.object(win_app_inventory, "_start_menu_shortcuts", return_value=[]),
@@ -583,7 +586,6 @@ class TestCustomAppDiscoveryAndLauncher(unittest.TestCase):
                     patch.object(fast_app_launcher._CACHE, "wait_ready", return_value=True),
                     patch.object(fast_app_launcher._CACHE, "find_start_app", return_value=None),
                     patch.object(fast_app_launcher.subprocess, "Popen") as popen_mock,
-                    patch.object(tools_win.os, "name", "nt"),
                     patch("computer_use.tools.open_app_via_windows_search") as search_mock,
                 ):
                     res = tools_win.open_app_tool_impl("rufus")

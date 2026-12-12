@@ -616,9 +616,8 @@ async fn save_settings(
         ("CUSTOM_API_KEY", &custom_api_key),
     ];
 
-    if !aai_key.is_empty() {
-        updates.push(("ASSEMBLY_AI_API_KEY", &aai_key));
-    }
+    updates.push(("ASSEMBLYAI_API_KEY", &aai_key));
+    updates.push(("ASSEMBLY_AI_API_KEY", &aai_key));
     if let Some(ref gk) = gemini_api_key {
         updates.push(("GEMINI_API_KEY", gk));
     }

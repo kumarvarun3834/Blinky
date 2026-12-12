@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from ai.groq_client import ask_groq_text, ask_groq_vision
 from ai.ollama_client import ask_ollama, ask_ollama_text
@@ -40,9 +39,9 @@ def _is_provider_configured(provider: str) -> bool:
     if p == "groq":
         return bool(os.getenv("GROQ_API_KEY", "").strip())
     if p == "openrouter":
-        return bool((os.getenv("OPENROUTER_API_KEY") or os.getenv("CUSTOM_API_KEY") or "").strip())
+        return bool(os.getenv("OPENROUTER_API_KEY", "").strip())
     if p == "nanogpt":
-        return bool((os.getenv("NANOGPT_API_KEY") or os.getenv("CUSTOM_API_KEY") or "").strip())
+        return bool(os.getenv("NANOGPT_API_KEY", "").strip())
     if p == "gemini":
         return bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
     if p == "mimo":
@@ -144,27 +143,37 @@ def _call_vision_provider(provider: str, prompt: str, screenshot_path: Path) -> 
     if provider in ("custom", "openrouter", "nanogpt"):
         return ask_custom_vision(prompt, screenshot_path, provider_override=provider)
     if provider == "ollama":
-        return ask_ollama(prompt)
+        return ask_ollama(prompt, screenshot_path=screenshot_path)
     raise RuntimeError(
         "Unsupported BLINKY_AI_PROVIDER. Use 'ollama', 'groq', 'gemini', 'openrouter', 'nanogpt', 'deepseek', 'mimo', or 'custom'."
     )
 
 
-def _call_text_provider(provider: str, prompt: str, max_tokens: int) -> dict[str, Any]:
+def _call_text_provider(
+    provider: str,
+    prompt: str,
+    max_tokens: int,
+    model_override: str | None = None,
+) -> dict[str, Any]:
     if provider == "groq":
-        return ask_groq_text(prompt, max_tokens)
+        return ask_groq_text(prompt, max_tokens, model_override=model_override)
     if provider == "gemini":
         from ai.gemini_client import ask_gemini_text
         from ai.groq_client import _parse_json
-        res = ask_gemini_text(prompt, max_tokens)
+        res = ask_gemini_text(prompt, max_tokens, model_override=model_override)
         text = str(res.get("text", "")).strip()
         return _parse_json(text)
     if provider == "mimo":
         return ask_mimo_text(prompt, max_tokens)
     if provider == "deepseek":
-        return ask_deepseek_text(prompt, max_tokens=max_tokens)
+        return ask_deepseek_text(prompt, max_tokens=max_tokens, model_override=model_override)
     if provider in ("custom", "openrouter", "nanogpt"):
-        return ask_custom_text(prompt, max_tokens=max_tokens, provider_override=provider)
+        return ask_custom_text(
+            prompt,
+            max_tokens=max_tokens,
+            provider_override=provider,
+            model_override=model_override,
+        )
     if provider == "ollama":
         return ask_ollama_text(prompt, max_tokens)
     raise RuntimeError(
@@ -190,20 +199,7 @@ DEFAULT_FAST_MODELS: dict[str, str] = {
 }
 
 
-@contextmanager
-def _temporary_env(key: str, value: str) -> Iterator[None]:
-    prev = os.environ.get(key)
-    os.environ[key] = value
-    try:
-        yield
-    finally:
-        if prev is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = prev
-
-
-def _should_escalate_api_layer1(provider: str, env_key: str, layer1_model: str, prompt: str) -> bool:
+def _should_escalate_api_layer1(provider: str, layer1_model: str, prompt: str) -> bool:
     """Use the fast/low-cost Layer 1 API/Auth model to triage whether Layer 2 is needed."""
     triage_prompt = (
         "Classify if the following user task requires a larger, higher-knowledge model "
@@ -212,8 +208,7 @@ def _should_escalate_api_layer1(provider: str, env_key: str, layer1_model: str, 
         f"Task:\n{prompt[:1200]}"
     )
     try:
-        with _temporary_env(env_key, layer1_model):
-            res = _call_text_provider(provider, triage_prompt, max_tokens=40)
+        res = _call_text_provider(provider, triage_prompt, max_tokens=40, model_override=layer1_model)
         return bool(res.get("complex", False))
     except Exception as exc:
         LOGGER.debug("API Layer 1 triage failed for %s (%s); escalating to Layer 2", provider, exc)
@@ -234,11 +229,20 @@ def _call_text_provider_two_layer(provider: str, prompt: str, max_tokens: int) -
     layer1_model = os.getenv(fast_env_key, "").strip() or DEFAULT_FAST_MODELS.get(provider, "")
 
     if layer1_model and layer2_model and layer1_model != layer2_model:
-        if not _should_escalate_api_layer1(provider, env_key, layer1_model, prompt):
+        if not _should_escalate_api_layer1(provider, layer1_model, prompt):
             LOGGER.info("Handling simple task on %s Layer 1 (%s) to save tokens", provider, layer1_model)
-            with _temporary_env(env_key, layer1_model):
-                return _call_text_provider(provider, prompt, max_tokens)
-        LOGGER.info("Escalating %s task from Layer 1 (%s) to Layer 2 (%s)", provider, layer1_model, layer2_model)
+            try:
+                return _call_text_provider(provider, prompt, max_tokens, model_override=layer1_model)
+            except Exception as exc:
+                LOGGER.warning(
+                    "%s Layer 1 (%s) failed (%s); falling back to Layer 2 (%s)",
+                    provider,
+                    layer1_model,
+                    exc,
+                    layer2_model,
+                )
+        else:
+            LOGGER.info("Escalating %s task from Layer 1 (%s) to Layer 2 (%s)", provider, layer1_model, layer2_model)
 
     return _call_text_provider(provider, prompt, max_tokens)
 
@@ -250,11 +254,8 @@ def ask_model(prompt: str, screenshot_path: Path) -> dict[str, Any]:
             "Unsupported BLINKY_AI_PROVIDER. Use 'ollama', 'groq', 'gemini', 'openrouter', 'nanogpt', 'deepseek', 'mimo', or 'custom'."
         )
 
-    # Without a custom BLINKY_PROVIDER_ORDER, legacy vision order skipped deepseek (text-only)
-    if not _parse_provider_order_env():
-        vision_chain = [p for p in chain if p != "deepseek" or chain[0] == "deepseek"]
-    else:
-        vision_chain = chain
+    # Skip text-only deepseek for vision requests whenever any vision-capable provider is available
+    vision_chain = [p for p in chain if p != "deepseek"] or chain
 
     primary_err: Exception | None = None
     for idx, provider in enumerate(vision_chain):

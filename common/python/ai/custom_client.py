@@ -45,26 +45,18 @@ def _config(provider_override: str | None = None) -> tuple[str, str, str]:
     ).strip().lower()
     if provider == "openrouter":
         base_url = _normalize_base_url(os.getenv("BLINKY_OPENROUTER_URL", DEFAULT_OPENROUTER_URL))
-        api_key = (
-            os.getenv("OPENROUTER_API_KEY", "").strip()
-            or os.getenv("CUSTOM_API_KEY", "").strip()
-        )
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
         model = (
             os.getenv("BLINKY_OPENROUTER_MODEL", "").strip()
-            or os.getenv("BLINKY_CUSTOM_MODEL", "").strip()
             or DEFAULT_OPENROUTER_MODEL
         )
         return base_url, api_key, model
 
     if provider == "nanogpt":
         base_url = _normalize_base_url(os.getenv("BLINKY_NANOGPT_URL", DEFAULT_NANOGPT_URL))
-        api_key = (
-            os.getenv("NANOGPT_API_KEY", "").strip()
-            or os.getenv("CUSTOM_API_KEY", "").strip()
-        )
+        api_key = os.getenv("NANOGPT_API_KEY", "").strip()
         model = (
             os.getenv("BLINKY_NANOGPT_MODEL", "").strip()
-            or os.getenv("BLINKY_CUSTOM_MODEL", "").strip()
             or DEFAULT_NANOGPT_MODEL
         )
         return base_url, api_key, model
@@ -264,9 +256,12 @@ def ask_custom_text(
     prompt: str,
     max_tokens: int = 1024,
     provider_override: str | None = None,
+    model_override: str | None = None,
 ) -> dict[str, Any]:
     """Send a text prompt to the configured provider and return its JSON result."""
     base_url, api_key, model = _config(provider_override=provider_override)
+    if (model_override or "").strip():
+        model = model_override.strip()
     payload = {
         "model": model,
         "temperature": 0.1,

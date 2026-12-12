@@ -90,8 +90,8 @@ def test_api_provider_simple_task_stays_on_layer1_to_save_tokens(monkeypatch):
 
     used_models = []
 
-    def fake_call(provider, prompt, max_tokens):
-        used_models.append(os.environ.get("BLINKY_GROQ_MODEL"))
+    def fake_call(provider, prompt, max_tokens, model_override=None):
+        used_models.append(model_override or os.environ.get("BLINKY_GROQ_MODEL"))
         if "Classify if the following user task" in prompt:
             return {"complex": False}
         return {"answer": "fast-groq"}
@@ -113,8 +113,8 @@ def test_auth_provider_complex_task_escalates_to_layer2(monkeypatch):
 
     used_models = []
 
-    def fake_call(provider, prompt, max_tokens):
-        used_models.append(os.environ.get("BLINKY_OPENROUTER_MODEL"))
+    def fake_call(provider, prompt, max_tokens, model_override=None):
+        used_models.append(model_override or os.environ.get("BLINKY_OPENROUTER_MODEL"))
         if "Classify if the following user task" in prompt:
             return {"complex": True}
         return {"answer": "pro-openrouter"}
@@ -136,8 +136,8 @@ def test_api_provider_triage_error_falls_back_to_layer2(monkeypatch):
 
     used_models = []
 
-    def fake_call(provider, prompt, max_tokens):
-        used_models.append(os.environ.get("BLINKY_NANOGPT_MODEL"))
+    def fake_call(provider, prompt, max_tokens, model_override=None):
+        used_models.append(model_override or os.environ.get("BLINKY_NANOGPT_MODEL"))
         if "Classify if the following user task" in prompt:
             raise RuntimeError("transient error")
         return {"answer": "fallback-layer2"}
@@ -147,3 +147,49 @@ def test_api_provider_triage_error_falls_back_to_layer2(monkeypatch):
 
     assert res == {"answer": "fallback-layer2"}
     assert used_models == ["gpt-4o-mini", "claude-3-5-sonnet-20241022"]
+
+
+def test_api_provider_layer1_execution_error_falls_back_to_layer2(monkeypatch):
+    from ai import client as ai_client
+
+    monkeypatch.setenv("BLINKY_AI_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setenv("BLINKY_GROQ_MODEL", "qwen/qwen3.8-27b")
+
+    used_models = []
+
+    def fake_call(provider, prompt, max_tokens, model_override=None):
+        used_models.append(model_override or os.environ.get("BLINKY_GROQ_MODEL"))
+        if "Classify if the following user task" in prompt:
+            return {"complex": False}
+        if model_override == "llama-3.1-8b-instant":
+            raise RuntimeError("layer1 execution failed")
+        return {"answer": "layer2-recovery"}
+
+    with patch("ai.client._call_text_provider", side_effect=fake_call):
+        res = ai_client.ask_text_model("Simple question.")
+
+    assert res == {"answer": "layer2-recovery"}
+    assert used_models == ["llama-3.1-8b-instant", "llama-3.1-8b-instant", "qwen/qwen3.8-27b"]
+
+
+def test_vision_chain_skips_text_only_deepseek_when_vision_available(monkeypatch):
+    from pathlib import Path
+    from ai import client as ai_client
+
+    monkeypatch.setenv("BLINKY_AI_PROVIDER", "deepseek")
+    monkeypatch.setenv("BLINKY_PROVIDER_ORDER", "deepseek,groq")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
+    monkeypatch.setenv("GROQ_API_KEY", "gq-key")
+
+    called = []
+
+    def fake_vision(provider, prompt, screenshot_path):
+        called.append(provider)
+        return {"ok": True, "provider": provider}
+
+    with patch("ai.client._call_vision_provider", side_effect=fake_vision):
+        res = ai_client.ask_model("What is on screen?", Path("dummy.png"))
+
+    assert res == {"ok": True, "provider": "groq"}
+    assert called == ["groq"]

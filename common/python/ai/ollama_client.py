@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import os
 import platform
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -16,7 +18,7 @@ LOGGER = get_logger("blinky.ollama")
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434/api/generate"
 DEFAULT_OLLAMA_MODEL = "gemma4:e4b"
-DEFAULT_OLLAMA_TIMEOUT_SECONDS = 35
+DEFAULT_OLLAMA_TIMEOUT_SECONDS = 90
 
 
 def _get_ram_info_gb() -> tuple[float, float]:
@@ -100,7 +102,7 @@ def _should_escalate_with_layer1(
                 "think": False,
                 "options": {"temperature": 0.0, "num_predict": 40},
             },
-            timeout=min(timeout_seconds, 12),
+            timeout=max(timeout_seconds, 30),
         )
         resp.raise_for_status()
         parsed = _parse_json(resp.json().get("response", ""))
@@ -122,29 +124,41 @@ def _select_ollama_model(ollama_url: str, prompt: str, timeout_seconds: int) -> 
     return layer1
 
 
-def ask_ollama(prompt: str) -> dict[str, Any]:
+def _ensure_json_prompt(prompt: str) -> str:
+    if "json" not in prompt.lower():
+        return f"{prompt}\n\nReply in valid JSON format: {{\"answer\": \"your result here\"}}"
+    return prompt
+
+
+def ask_ollama(prompt: str, screenshot_path: Path | str | None = None) -> dict[str, Any]:
     ollama_url = os.getenv("BLINKY_OLLAMA_URL", DEFAULT_OLLAMA_URL).strip() or DEFAULT_OLLAMA_URL
     timeout_seconds = _ollama_timeout_seconds()
     model = _select_ollama_model(ollama_url, prompt, timeout_seconds)
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "prompt": _ensure_json_prompt(prompt),
+        "stream": False,
+        "format": "json",
+        # gemma4 and other thinking models consume their token budget on
+        # chain-of-thought otherwise; force non-thinking responses.
+        "think": False,
+        "options": {
+            "temperature": 0.1,
+            "num_predict": 350,
+        },
+    }
+    if screenshot_path:
+        path = Path(screenshot_path)
+        if path.exists():
+            payload["images"] = [base64.b64encode(path.read_bytes()).decode("utf-8")]
 
     last_error: Exception | None = None
     for attempt in range(2):
         try:
             response = requests.post(
                 ollama_url,
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "format": "json",
-                    # gemma4 and other thinking models consume their token budget on
-                    # chain-of-thought otherwise; force non-thinking responses.
-                    "think": False,
-                    "options": {
-                        "temperature": 0.1,
-                        "num_predict": 350,
-                    },
-                },
+                json=payload,
                 timeout=timeout_seconds,
             )
             response.raise_for_status()
@@ -173,7 +187,7 @@ def ask_ollama_text(prompt: str, max_tokens: int = 300) -> dict[str, Any]:
             ollama_url,
             json={
                 "model": model,
-                "prompt": prompt,
+                "prompt": _ensure_json_prompt(prompt),
                 "stream": False,
                 "format": "json",
                 # gemma4 and other thinking models consume their token budget on

@@ -89,6 +89,7 @@ def test_open_app_uses_start_apps_appid_on_windows() -> None:
 
     with (
         patch("computer_use.tools.os.name", "nt"),
+        patch("fast_app_launcher.os.name", "nt"),
         patch.object(fast_app_launcher._CACHE, "wait_ready", return_value=True),
         patch.object(fast_app_launcher._CACHE, "protocols", {}),
         patch.object(fast_app_launcher._CACHE, "known_paths", {}),
@@ -102,7 +103,7 @@ def test_open_app_uses_start_apps_appid_on_windows() -> None:
 
     assert result.success is True
     assert result.tool == "open_app"
-    popen.assert_called_once_with(["explorer.exe", "shell:AppsFolder\\Notion.App!Notion"], creationflags=0x08000000 if sys.platform == "win32" else 0)
+    popen.assert_called_once_with(["explorer.exe", "shell:AppsFolder\\Notion.App!Notion"], creationflags=0x08000000)
 
 
 def test_open_app_uses_protocol_before_start_apps() -> None:

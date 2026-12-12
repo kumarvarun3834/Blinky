@@ -236,12 +236,17 @@ pub fn upsert_env_vars(root: &Path, updates: &[(&str, &str)]) -> Result<(), Stri
     let mut found = vec![false; updates.len()];
 
     for line in lines.iter_mut() {
-        let trimmed = line.trim();
+        let mut replacement = None;
         for (idx, (key, val)) in updates.iter().enumerate() {
-            if trimmed.starts_with(&format!("{key}=")) {
-                *line = format!("{key}={val}");
+            let prefix = format!("{key}=");
+            if line.trim().starts_with(&prefix) {
                 found[idx] = true;
+                replacement = Some(format!("{key}={val}"));
+                break;
             }
+        }
+        if let Some(rep) = replacement {
+            *line = rep;
         }
     }
 
@@ -312,10 +317,11 @@ pub async fn start_oauth_flow(
         };
 
         let mut buf = [0u8; 8192];
-        let n = stream.read(&mut buf).await.unwrap_or(0);
-        if n == 0 {
-            continue;
-        }
+        let read_res = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await;
+        let n = match read_res {
+            Ok(Ok(n)) if n > 0 => n,
+            _ => continue,
+        };
         let req = String::from_utf8_lossy(&buf[..n]);
         let first_line = req.lines().next().unwrap_or("");
         let target = first_line.split_whitespace().nth(1).unwrap_or("/");
@@ -428,6 +434,10 @@ pub async fn start_oauth_flow(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("{prov} did not return an API key."))?;
 
+    if OAUTH_GENERATION.load(Ordering::SeqCst) != generation {
+        return Err("Authentication was cancelled or signed out before completion.".to_string());
+    }
+
     if prov == "openrouter" {
         upsert_env_vars(
             root,
@@ -444,6 +454,10 @@ pub async fn start_oauth_flow(
                 ("BLINKY_AI_PROVIDER", "nanogpt"),
             ],
         )?;
+    }
+
+    if OAUTH_GENERATION.load(Ordering::SeqCst) != generation {
+        return Err("Authentication was cancelled or signed out before completion.".to_string());
     }
 
     let result = OAuthResult {
@@ -463,6 +477,7 @@ pub async fn sign_out_oauth_provider(
     root: &Path,
     provider: &str,
 ) -> Result<(), String> {
+    OAUTH_GENERATION.fetch_add(1, Ordering::SeqCst);
     let prov = provider.trim().to_lowercase();
     let env_vars = crate::read_env_file(&root.to_path_buf());
     let env_key = match prov.as_str() {
@@ -612,11 +627,15 @@ pub async fn pull_ollama_model(model: String) -> Result<String, String> {
     if model.is_empty() {
         return Err("Model name cannot be empty.".to_string());
     }
-    let base_url = std::env::var("BLINKY_OLLAMA_URL")
+    let mut base_url = std::env::var("BLINKY_OLLAMA_URL")
         .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+    if base_url.ends_with("/api/generate") {
+        base_url = base_url[..base_url.len() - "/api/generate".len()].to_string();
+    }
+    let base_url = base_url.trim_end_matches('/').to_string();
     let pull_url = format!("{base_url}/api/pull");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
